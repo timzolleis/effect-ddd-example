@@ -170,7 +170,7 @@ export type Aggregate<
   readonly commands: Commands
   readonly refused: Refused
   readonly events: {
-    readonly [Tag in EventUnion<Registrations>["_tag"]]: Schema.Top & { readonly Type: Extract<EventUnion<Registrations>, { readonly _tag: Tag }> }
+    readonly [Tag in EventUnion<Registrations>["_tag"]]: RegistrationOfEvent<Registrations, Tag>["contract"]["event"]
   }
   readonly accepts: { readonly [StateTag in "initial" | keyof States]: ReadonlyArray<CommandTagsAcceptedIn<Registrations, StateTag>> }
   readonly acceptedIn: { readonly [CommandTag in keyof Registrations]: ReadonlyArray<StateTagsOfRegistration<Registrations[CommandTag]>> }
