@@ -3,6 +3,10 @@ import { Aggregate } from "../../lib/aggregate.ts"
 import { checkRules } from "../../lib/check-rules.ts"
 import { OrganizationId, UserId } from "../../shared/ids.ts"
 import { AbsenceActor } from "./absence-actor.ts"
+import {
+  AbsenceEditWindowClosedError, AbsenceOngoingError, AssigneeNotInOrganizationError, InvalidPeriodError, NotAbsenceCreatorError,
+  NotAllowedToAssignAbsenceError, NotAllowedToDeleteAbsenceError, NotAllowedToEditAbsenceError,
+} from "./absence-error.ts"
 import { AbsenceId } from "./absence-id.ts"
 import {
   assigneeMustBeInOrganizationRule, assigneeMustBeSelfOrRelatedRule, cannotArchiveWhileOngoingRule, editOnlyInFirstHourRule,
@@ -21,15 +25,9 @@ export class ActiveAbsence    extends Schema.Opaque<ActiveAbsence>()(Schema.Tagg
 export class ArchivedAbsence  extends Schema.Opaque<ArchivedAbsence>()(Schema.TaggedStruct("ArchivedAbsence",  { ...absenceFields, activatedAt: Schema.DateTimeUtc, archivedAt: Schema.DateTimeUtc })) {}
 export class DiscardedAbsence extends Schema.Opaque<DiscardedAbsence>()(Schema.TaggedStruct("DiscardedAbsence", { ...absenceFields, archivedAt: Schema.DateTimeUtc })) {}
 
-export class DraftAbsenceCommand      extends Schema.Opaque<DraftAbsenceCommand>()(Schema.TaggedStruct("DraftAbsenceCommand",      {
-  absenceId: AbsenceId, organizationId: OrganizationId, actor: AbsenceActor, assigneeId: UserId, assigneeIsOrganizationMember: Schema.Boolean,
-  from: Schema.DateTimeUtc, to: Schema.DateTimeUtc,
-})) {}
-export class RescheduleAbsenceCommand extends Schema.Opaque<RescheduleAbsenceCommand>()(Schema.TaggedStruct("RescheduleAbsenceCommand", { actor: AbsenceActor, from: Schema.DateTimeUtc, to: Schema.DateTimeUtc })) {}
-export class ReassignAbsenceCommand   extends Schema.Opaque<ReassignAbsenceCommand>()(Schema.TaggedStruct("ReassignAbsenceCommand",   { actor: AbsenceActor, assigneeId: UserId, assigneeIsOrganizationMember: Schema.Boolean })) {}
-export class ActivateAbsenceCommand   extends Schema.Opaque<ActivateAbsenceCommand>()(Schema.TaggedStruct("ActivateAbsenceCommand",   { actor: AbsenceActor })) {}
-export class ArchiveAbsenceCommand    extends Schema.Opaque<ArchiveAbsenceCommand>()(Schema.TaggedStruct("ArchiveAbsenceCommand",    { actor: AbsenceActor })) {}
-export class WithdrawAbsenceCommand   extends Schema.Opaque<WithdrawAbsenceCommand>()(Schema.TaggedStruct("WithdrawAbsenceCommand",   { actor: AbsenceActor })) {}
+export class AbsenceStillDraftError      extends Aggregate.Refusal<AbsenceStillDraftError>()("AbsenceStillDraftError", [DraftAbsence], { absenceId: AbsenceId }) {}
+export class AbsenceAlreadyActiveError   extends Aggregate.Refusal<AbsenceAlreadyActiveError>()("AbsenceAlreadyActiveError", [ActiveAbsence], { absenceId: AbsenceId }) {}
+export class AbsenceAlreadyArchivedError extends Aggregate.Refusal<AbsenceAlreadyArchivedError>()("AbsenceAlreadyArchivedError", [ArchivedAbsence, DiscardedAbsence], { absenceId: AbsenceId }) {}
 
 export class AbsenceDraftedEvent     extends Schema.Opaque<AbsenceDraftedEvent>()(Schema.TaggedStruct("AbsenceDraftedEvent",     { ...absenceEventFields, creatorId: UserId, assigneeId: UserId, period: Period })) {}
 export class AbsenceRescheduledEvent extends Schema.Opaque<AbsenceRescheduledEvent>()(Schema.TaggedStruct("AbsenceRescheduledEvent", { ...absenceEventFields, period: Period, previousPeriod: Period })) {}
@@ -37,6 +35,40 @@ export class AbsenceReassignedEvent  extends Schema.Opaque<AbsenceReassignedEven
 export class AbsenceActivatedEvent   extends Schema.Opaque<AbsenceActivatedEvent>()(Schema.TaggedStruct("AbsenceActivatedEvent",   { ...absenceEventFields })) {}
 export class AbsenceArchivedEvent    extends Schema.Opaque<AbsenceArchivedEvent>()(Schema.TaggedStruct("AbsenceArchivedEvent",    { ...absenceEventFields })) {}
 export class AbsenceWithdrawnEvent   extends Schema.Opaque<AbsenceWithdrawnEvent>()(Schema.TaggedStruct("AbsenceWithdrawnEvent",   { ...absenceEventFields })) {}
+
+export class DraftAbsenceCommand extends Aggregate.Command<DraftAbsenceCommand>()("DraftAbsenceCommand", {
+  input: {
+    absenceId: AbsenceId, organizationId: OrganizationId, actor: AbsenceActor, assigneeId: UserId, assigneeIsOrganizationMember: Schema.Boolean,
+    from: Schema.DateTimeUtc, to: Schema.DateTimeUtc,
+  },
+  event: AbsenceDraftedEvent,
+  rejects: [AssigneeNotInOrganizationError, NotAllowedToAssignAbsenceError, InvalidPeriodError],
+}) {}
+export class RescheduleAbsenceCommand extends Aggregate.Command<RescheduleAbsenceCommand>()("RescheduleAbsenceCommand", {
+  input: { actor: AbsenceActor, from: Schema.DateTimeUtc, to: Schema.DateTimeUtc },
+  event: AbsenceRescheduledEvent,
+  rejects: [NotAllowedToEditAbsenceError, AbsenceEditWindowClosedError, InvalidPeriodError],
+}) {}
+export class ReassignAbsenceCommand extends Aggregate.Command<ReassignAbsenceCommand>()("ReassignAbsenceCommand", {
+  input: { actor: AbsenceActor, assigneeId: UserId, assigneeIsOrganizationMember: Schema.Boolean },
+  event: AbsenceReassignedEvent,
+  rejects: [NotAllowedToEditAbsenceError, AssigneeNotInOrganizationError, NotAllowedToAssignAbsenceError, AbsenceEditWindowClosedError],
+}) {}
+export class ActivateAbsenceCommand extends Aggregate.Command<ActivateAbsenceCommand>()("ActivateAbsenceCommand", {
+  input: { actor: AbsenceActor },
+  event: AbsenceActivatedEvent,
+  rejects: [NotAbsenceCreatorError],
+}) {}
+export class ArchiveAbsenceCommand extends Aggregate.Command<ArchiveAbsenceCommand>()("ArchiveAbsenceCommand", {
+  input: { actor: AbsenceActor },
+  event: AbsenceArchivedEvent,
+  rejects: [NotAllowedToEditAbsenceError, AbsenceOngoingError],
+}) {}
+export class WithdrawAbsenceCommand extends Aggregate.Command<WithdrawAbsenceCommand>()("WithdrawAbsenceCommand", {
+  input: { actor: AbsenceActor },
+  event: AbsenceWithdrawnEvent,
+  rejects: [NotAllowedToDeleteAbsenceError],
+}) {}
 
 export type EditableAbsence = DraftAbsence | ActiveAbsence
 
@@ -46,109 +78,79 @@ export const Absence = Aggregate.make("Absence", {
   commands: {
     DraftAbsenceCommand, RescheduleAbsenceCommand, ReassignAbsenceCommand, ActivateAbsenceCommand, ArchiveAbsenceCommand, WithdrawAbsenceCommand,
   },
-
-  handlers: {
-    DraftAbsenceCommand: {
-      from: ["initial"],
-      event: AbsenceDraftedEvent,
-      decide: ({ command, now }) => Result.gen(function* () {
-        yield* checkRules([assigneeMustBeInOrganizationRule, assigneeMustBeSelfOrRelatedRule], {
-          actor: command.actor, assigneeId: command.assigneeId, assigneeIsOrganizationMember: command.assigneeIsOrganizationMember,
-        })
-        const period = yield* createPeriod({ from: command.from, to: command.to })
-        return AbsenceDraftedEvent.make({
-          absenceId: command.absenceId, organizationId: command.organizationId, actorId: command.actor.userId, occurredOn: now,
-          creatorId: command.actor.userId, assigneeId: command.assigneeId, period,
-        })
-      }),
-      evolve: {
-        initial: ({ event }) => DraftAbsence.make({
-          absenceId: event.absenceId, organizationId: event.organizationId, creatorId: event.creatorId,
-          assigneeId: event.assigneeId, period: event.period, createdAt: event.occurredOn, updatedAt: event.occurredOn,
-        }),
-      },
-    },
-
-    RescheduleAbsenceCommand: {
-      from: [DraftAbsence, ActiveAbsence],
-      event: AbsenceRescheduledEvent,
-      decide: ({ absence, command, now }) => Result.gen(function* () {
-        yield* checkRules([onlyCreatorOrPermittedCanEditRule, editOnlyInFirstHourRule], { absence, actor: command.actor, now })
-        const period = yield* createPeriod({ from: command.from, to: command.to })
-        return AbsenceRescheduledEvent.make({
-          absenceId: absence.absenceId, organizationId: absence.organizationId, actorId: command.actor.userId, occurredOn: now,
-          period, previousPeriod: absence.period,
-        })
-      }),
-      evolve: {
-        DraftAbsence:  ({ absence, event }) => DraftAbsence.make({ ...absence, period: event.period, updatedAt: event.occurredOn }),
-        ActiveAbsence: ({ absence, event }) => ActiveAbsence.make({ ...absence, period: event.period, updatedAt: event.occurredOn }),
-      },
-    },
-
-    ReassignAbsenceCommand: {
-      from: [DraftAbsence, ActiveAbsence],
-      event: AbsenceReassignedEvent,
-      decide: ({ absence, command, now }) => Result.gen(function* () {
-        yield* checkRules(
-          [onlyCreatorOrPermittedCanEditRule, assigneeMustBeInOrganizationRule, assigneeMustBeSelfOrRelatedRule, editOnlyInFirstHourRule],
-          { absence, actor: command.actor, assigneeId: command.assigneeId, assigneeIsOrganizationMember: command.assigneeIsOrganizationMember, now },
-        )
-        return AbsenceReassignedEvent.make({
-          absenceId: absence.absenceId, organizationId: absence.organizationId, actorId: command.actor.userId, occurredOn: now,
-          assigneeId: command.assigneeId, previousAssigneeId: absence.assigneeId,
-        })
-      }),
-      evolve: {
-        DraftAbsence:  ({ absence, event }) => DraftAbsence.make({ ...absence, assigneeId: event.assigneeId, updatedAt: event.occurredOn }),
-        ActiveAbsence: ({ absence, event }) => ActiveAbsence.make({ ...absence, assigneeId: event.assigneeId, updatedAt: event.occurredOn }),
-      },
-    },
-
-    ActivateAbsenceCommand: {
-      from: [DraftAbsence],
-      event: AbsenceActivatedEvent,
-      decide: ({ absence, command, now }) => Result.gen(function* () {
-        yield* onlyCreatorCanActivateRule({ absence, actor: command.actor })
-        return AbsenceActivatedEvent.make({
-          absenceId: absence.absenceId, organizationId: absence.organizationId, actorId: command.actor.userId, occurredOn: now,
-        })
-      }),
-      evolve: {
-        DraftAbsence: ({ absence, event }) => ActiveAbsence.make({ ...absence, activatedAt: event.occurredOn, updatedAt: event.occurredOn }),
-      },
-    },
-
-    ArchiveAbsenceCommand: {
-      from: [ActiveAbsence],
-      event: AbsenceArchivedEvent,
-      decide: ({ absence, command, now }) => Result.gen(function* () {
-        yield* checkRules([onlyCreatorOrPermittedCanEditRule, cannotArchiveWhileOngoingRule], { absence, actor: command.actor, now })
-        return AbsenceArchivedEvent.make({
-          absenceId: absence.absenceId, organizationId: absence.organizationId, actorId: command.actor.userId, occurredOn: now,
-        })
-      }),
-      evolve: {
-        ActiveAbsence: ({ absence, event }) => ArchivedAbsence.make({ ...absence, archivedAt: event.occurredOn, updatedAt: event.occurredOn }),
-      },
-    },
-
-    WithdrawAbsenceCommand: {
-      from: [DraftAbsence, ActiveAbsence],
-      event: AbsenceWithdrawnEvent,
-      decide: ({ absence, command, now }) => Result.gen(function* () {
-        yield* onlyCreatorOrPermittedCanDeleteRule({ absence, actor: command.actor })
-        return AbsenceWithdrawnEvent.make({
-          absenceId: absence.absenceId, organizationId: absence.organizationId, actorId: command.actor.userId, occurredOn: now,
-        })
-      }),
-      evolve: {
-        DraftAbsence:  ({ absence, event }) => DiscardedAbsence.make({ ...absence, archivedAt: event.occurredOn, updatedAt: event.occurredOn }),
-        ActiveAbsence: ({ absence, event }) => ArchivedAbsence.make({ ...absence, archivedAt: event.occurredOn, updatedAt: event.occurredOn }),
-      },
-    },
-  },
+  refused: [AbsenceStillDraftError, AbsenceAlreadyActiveError, AbsenceAlreadyArchivedError],
 })
+  .create(DraftAbsenceCommand, {
+    decide: ({ command, now }) => Result.gen(function* () {
+      yield* checkRules([assigneeMustBeInOrganizationRule, assigneeMustBeSelfOrRelatedRule], {
+        actor: command.actor, assigneeId: command.assigneeId, assigneeIsOrganizationMember: command.assigneeIsOrganizationMember,
+      })
+      const period = yield* createPeriod({ from: command.from, to: command.to })
+      return AbsenceDraftedEvent.make({
+        absenceId: command.absenceId, organizationId: command.organizationId, actorId: command.actor.userId, occurredOn: now,
+        creatorId: command.actor.userId, assigneeId: command.assigneeId, period,
+      })
+    }),
+    evolve: ({ event }) => DraftAbsence.make({
+      absenceId: event.absenceId, organizationId: event.organizationId, creatorId: event.creatorId,
+      assigneeId: event.assigneeId, period: event.period, createdAt: event.occurredOn, updatedAt: event.occurredOn,
+    }),
+  })
+  .on([DraftAbsence, ActiveAbsence], RescheduleAbsenceCommand, {
+    decide: ({ absence, command, now }) => Result.gen(function* () {
+      yield* checkRules([onlyCreatorOrPermittedCanEditRule, editOnlyInFirstHourRule], { absence, actor: command.actor, now })
+      const period = yield* createPeriod({ from: command.from, to: command.to })
+      return AbsenceRescheduledEvent.make({
+        absenceId: absence.absenceId, organizationId: absence.organizationId, actorId: command.actor.userId, occurredOn: now,
+        period, previousPeriod: absence.period,
+      })
+    }),
+    evolve: ({ absence, event }) => ({ ...absence, period: event.period, updatedAt: event.occurredOn }),
+  })
+  .on([DraftAbsence, ActiveAbsence], ReassignAbsenceCommand, {
+    decide: ({ absence, command, now }) => Result.gen(function* () {
+      yield* checkRules(
+        [onlyCreatorOrPermittedCanEditRule, assigneeMustBeInOrganizationRule, assigneeMustBeSelfOrRelatedRule, editOnlyInFirstHourRule],
+        { absence, actor: command.actor, assigneeId: command.assigneeId, assigneeIsOrganizationMember: command.assigneeIsOrganizationMember, now },
+      )
+      return AbsenceReassignedEvent.make({
+        absenceId: absence.absenceId, organizationId: absence.organizationId, actorId: command.actor.userId, occurredOn: now,
+        assigneeId: command.assigneeId, previousAssigneeId: absence.assigneeId,
+      })
+    }),
+    evolve: ({ absence, event }) => ({ ...absence, assigneeId: event.assigneeId, updatedAt: event.occurredOn }),
+  })
+  .on([DraftAbsence], ActivateAbsenceCommand, {
+    decide: ({ absence, command, now }) => Result.gen(function* () {
+      yield* onlyCreatorCanActivateRule({ absence, actor: command.actor })
+      return AbsenceActivatedEvent.make({
+        absenceId: absence.absenceId, organizationId: absence.organizationId, actorId: command.actor.userId, occurredOn: now,
+      })
+    }),
+    evolve: ({ absence, event }) => ActiveAbsence.make({ ...absence, activatedAt: event.occurredOn, updatedAt: event.occurredOn }),
+  })
+  .on([ActiveAbsence], ArchiveAbsenceCommand, {
+    decide: ({ absence, command, now }) => Result.gen(function* () {
+      yield* checkRules([onlyCreatorOrPermittedCanEditRule, cannotArchiveWhileOngoingRule], { absence, actor: command.actor, now })
+      return AbsenceArchivedEvent.make({
+        absenceId: absence.absenceId, organizationId: absence.organizationId, actorId: command.actor.userId, occurredOn: now,
+      })
+    }),
+    evolve: ({ absence, event }) => ArchivedAbsence.make({ ...absence, archivedAt: event.occurredOn, updatedAt: event.occurredOn }),
+  })
+  .on([DraftAbsence, ActiveAbsence], WithdrawAbsenceCommand, {
+    decide: ({ absence, command, now }) => Result.gen(function* () {
+      yield* onlyCreatorOrPermittedCanDeleteRule({ absence, actor: command.actor })
+      return AbsenceWithdrawnEvent.make({
+        absenceId: absence.absenceId, organizationId: absence.organizationId, actorId: command.actor.userId, occurredOn: now,
+      })
+    }),
+    evolve: {
+      DraftAbsence:  ({ absence, event }) => DiscardedAbsence.make({ ...absence, archivedAt: event.occurredOn, updatedAt: event.occurredOn }),
+      ActiveAbsence: ({ absence, event }) => ArchivedAbsence.make({ ...absence, archivedAt: event.occurredOn, updatedAt: event.occurredOn }),
+    },
+  })
+  .build()
 
 export type Absence = Aggregate.State<typeof Absence>
 export type AbsenceEvent = Aggregate.Event<typeof Absence>

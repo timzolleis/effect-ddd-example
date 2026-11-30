@@ -1,10 +1,17 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Result } from "effect"
-import { generateAbsenceId } from "../src/absence/domain/absence-id.ts"
+import { Option, Result } from "effect"
+import { AbsenceActor } from "../src/absence/domain/absence-actor.ts"
+import type {
+  AssigneeNotInOrganizationError, InvalidPeriodError, NotAbsenceCreatorError, NotAllowedToAssignAbsenceError, NotAllowedToDeleteAbsenceError,
+} from "../src/absence/domain/absence-error.ts"
+import { AbsenceId, generateAbsenceId } from "../src/absence/domain/absence-id.ts"
 import {
-  Absence, AbsenceArchivedEvent, ActivateAbsenceCommand, ArchiveAbsenceCommand, ArchivedAbsence, DiscardedAbsence, DraftAbsenceCommand,
+  Absence, AbsenceAlreadyActiveError, AbsenceAlreadyArchivedError, AbsenceArchivedEvent, AbsenceStillDraftError, AbsenceWithdrawnEvent,
+  ActivateAbsenceCommand, ActiveAbsence, ArchiveAbsenceCommand, ArchivedAbsence, DiscardedAbsence, DraftAbsence, DraftAbsenceCommand,
   ReassignAbsenceCommand, RescheduleAbsenceCommand, WithdrawAbsenceCommand,
+  type AbsenceActivatedEvent, type AbsenceDraftedEvent,
 } from "../src/absence/domain/absence.ts"
+import { Aggregate } from "../src/lib/aggregate.ts"
 import { alice, at, bob, child, makeActiveAbsence, makeActor, makeDraftAbsence, organizationId } from "./support.ts"
 
 const draftAbsenceOfAlice = makeDraftAbsence({ creatorId: alice })
@@ -129,10 +136,94 @@ describe("Absence aggregate: decide, then evolve", () => {
       absenceId: draftAbsenceOfAlice.absenceId, organizationId, actorId: alice, occurredOn: afterPeriod,
     })
     expect(() => Absence.evolve({
-      absence: draftAbsenceOfAlice,
       // @ts-expect-error a DraftAbsence has no evolve for AbsenceArchivedEvent
+      absence: draftAbsenceOfAlice,
       event,
     })).toThrow("Absence: DraftAbsence has no evolve for AbsenceArchivedEvent")
+  })
+})
+
+describe("Absence.narrow: the state a command accepts, or the refusal of the state found", () => {
+  const archivedAbsenceOfAlice = Absence.evolve({
+    absence: activeAbsenceOfAlice,
+    event: AbsenceArchivedEvent.make({ absenceId: activeAbsenceOfAlice.absenceId, organizationId, actorId: alice, occurredOn: afterPeriod }),
+  })
+  const discardedAbsenceOfAlice = Absence.evolve({
+    absence: draftAbsenceOfAlice,
+    event: AbsenceWithdrawnEvent.make({ absenceId: draftAbsenceOfAlice.absenceId, organizationId, actorId: alice, occurredOn: afterPeriod }),
+  })
+  const absenceInState = {
+    DraftAbsence: draftAbsenceOfAlice, ActiveAbsence: activeAbsenceOfAlice,
+    ArchivedAbsence: archivedAbsenceOfAlice, DiscardedAbsence: discardedAbsenceOfAlice,
+  }
+  const table = [
+    [ActivateAbsenceCommand, { DraftAbsence: "ok", ActiveAbsence: "AbsenceAlreadyActiveError", ArchivedAbsence: "AbsenceAlreadyArchivedError", DiscardedAbsence: "AbsenceAlreadyArchivedError" }],
+    [ArchiveAbsenceCommand, { DraftAbsence: "AbsenceStillDraftError", ActiveAbsence: "ok", ArchivedAbsence: "AbsenceAlreadyArchivedError", DiscardedAbsence: "AbsenceAlreadyArchivedError" }],
+    [RescheduleAbsenceCommand, { DraftAbsence: "ok", ActiveAbsence: "ok", ArchivedAbsence: "AbsenceAlreadyArchivedError", DiscardedAbsence: "AbsenceAlreadyArchivedError" }],
+    [ReassignAbsenceCommand, { DraftAbsence: "ok", ActiveAbsence: "ok", ArchivedAbsence: "AbsenceAlreadyArchivedError", DiscardedAbsence: "AbsenceAlreadyArchivedError" }],
+    [WithdrawAbsenceCommand, { DraftAbsence: "ok", ActiveAbsence: "ok", ArchivedAbsence: "AbsenceAlreadyArchivedError", DiscardedAbsence: "AbsenceAlreadyArchivedError" }],
+  ] as const
+  for (const [command, expectedByState] of table) {
+    for (const [stateTag, expected] of Object.entries(expectedByState)) {
+      it(`${command.fields._tag.schema.literal}: ${stateTag} → ${expected}`, () => {
+        const absence = absenceInState[stateTag as keyof typeof absenceInState]
+        const narrowed = Absence.narrow(command, absence)
+        expect(Result.isSuccess(narrowed) ? "ok" : narrowed.failure._tag).toBe(expected)
+      })
+    }
+  }
+
+  it("passes the accepted state through unchanged", () => {
+    expect(Result.getOrThrow(Absence.narrow(ArchiveAbsenceCommand, activeAbsenceOfAlice))).toBe(activeAbsenceOfAlice)
+  })
+
+  it("builds the refusal from the state found, with only the refusal's fields", () => {
+    const refusal = Result.getFailure(Absence.narrow(ArchiveAbsenceCommand, draftAbsenceOfAlice))
+    expect(refusal).toMatchObject({ value: { _tag: "AbsenceStillDraftError", absenceId: draftAbsenceOfAlice.absenceId } })
+    expect(refusal.pipe(Option.getOrThrow)).toBeInstanceOf(AbsenceStillDraftError)
+    expect(Object.keys(refusal.pipe(Option.getOrThrow))).not.toContain("creatorId")
+  })
+
+  describe("a refusal in a command's rejects", () => {
+    class AbsenceNotYetActiveError extends Aggregate.Refusal<AbsenceNotYetActiveError>()("AbsenceNotYetActiveError", [DraftAbsence], { absenceId: AbsenceId }) {}
+    class ArchiveWithOverrideCommand extends Aggregate.Command<ArchiveWithOverrideCommand>()("ArchiveWithOverrideCommand", {
+      input: { actor: AbsenceActor }, event: AbsenceArchivedEvent, rejects: [AbsenceNotYetActiveError],
+    }) {}
+    const neverDecided = (): never => { throw new Error("narrow decides nothing") }
+    const WithOverride = Aggregate.make("Absence", {
+      id: AbsenceId,
+      states: { DraftAbsence, ActiveAbsence, ArchivedAbsence, DiscardedAbsence },
+      commands: { DraftAbsenceCommand, ActivateAbsenceCommand, WithdrawAbsenceCommand, ArchiveWithOverrideCommand },
+      refused: [AbsenceStillDraftError, AbsenceAlreadyActiveError, AbsenceAlreadyArchivedError],
+    })
+      .create(DraftAbsenceCommand, {
+        decide: (): Result.Result<AbsenceDraftedEvent, AssigneeNotInOrganizationError | NotAllowedToAssignAbsenceError | InvalidPeriodError> => neverDecided(),
+        evolve: (): DraftAbsence => neverDecided(),
+      })
+      .on([DraftAbsence], ActivateAbsenceCommand, {
+        decide: (): Result.Result<AbsenceActivatedEvent, NotAbsenceCreatorError> => neverDecided(),
+        evolve: (): ActiveAbsence => neverDecided(),
+      })
+      .on([DraftAbsence, ActiveAbsence], WithdrawAbsenceCommand, {
+        decide: (): Result.Result<AbsenceWithdrawnEvent, NotAllowedToDeleteAbsenceError> => neverDecided(),
+        evolve: { DraftAbsence: (): DiscardedAbsence => neverDecided(), ActiveAbsence: (): ArchivedAbsence => neverDecided() },
+      })
+      .on([ActiveAbsence], ArchiveWithOverrideCommand, {
+        decide: (): AbsenceArchivedEvent => neverDecided(),
+        evolve: (): ArchivedAbsence => neverDecided(),
+      })
+      .build()
+
+    it("replaces the state's refusal for that command", () => {
+      const refusal = Result.getFailure(WithOverride.narrow(ArchiveWithOverrideCommand, draftAbsenceOfAlice)).pipe(Option.getOrThrow)
+      expect(refusal).toBeInstanceOf(AbsenceNotYetActiveError)
+      expect(refusal).toMatchObject({ absenceId: draftAbsenceOfAlice.absenceId })
+    })
+
+    it("leaves the states it doesn't refuse, and other commands, to the state's refusal", () => {
+      expect(Result.getFailure(WithOverride.narrow(ArchiveWithOverrideCommand, archivedAbsenceOfAlice)).pipe(Option.getOrThrow)).toBeInstanceOf(AbsenceAlreadyArchivedError)
+      expect(Result.getFailure(WithOverride.narrow(ActivateAbsenceCommand, activeAbsenceOfAlice)).pipe(Option.getOrThrow)).toBeInstanceOf(AbsenceAlreadyActiveError)
+    })
   })
 })
 
@@ -148,26 +239,5 @@ describe("Aggregate schemas", () => {
     expect(Absence.states.ArchivedAbsence).toBe(ArchivedAbsence)
     expect(Absence.commands.WithdrawAbsenceCommand).toBe(WithdrawAbsenceCommand)
     expect(Absence.events.AbsenceArchivedEvent).toBe(AbsenceArchivedEvent)
-  })
-
-  it("lists the commands each state accepts, from the from lists", () => {
-    expect(Absence.accepts).toEqual({
-      initial: ["DraftAbsenceCommand"],
-      DraftAbsence: ["RescheduleAbsenceCommand", "ReassignAbsenceCommand", "ActivateAbsenceCommand", "WithdrawAbsenceCommand"],
-      ActiveAbsence: ["RescheduleAbsenceCommand", "ReassignAbsenceCommand", "ArchiveAbsenceCommand", "WithdrawAbsenceCommand"],
-      ArchivedAbsence: [],
-      DiscardedAbsence: [],
-    })
-  })
-
-  it("lists the states each command is accepted in, from the from lists", () => {
-    expect(Absence.acceptedIn).toEqual({
-      DraftAbsenceCommand: ["initial"],
-      RescheduleAbsenceCommand: ["DraftAbsence", "ActiveAbsence"],
-      ReassignAbsenceCommand: ["DraftAbsence", "ActiveAbsence"],
-      ActivateAbsenceCommand: ["DraftAbsence"],
-      ArchiveAbsenceCommand: ["ActiveAbsence"],
-      WithdrawAbsenceCommand: ["DraftAbsence", "ActiveAbsence"],
-    })
   })
 })

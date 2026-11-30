@@ -1,14 +1,11 @@
 import { Data, DateTime } from "effect"
 import type { UserId } from "../../shared/ids.ts"
 import type { AbsenceId } from "./absence-id.ts"
-import type { EditableAbsence } from "./absence.ts"
+import type { AbsenceAlreadyActiveError, AbsenceAlreadyArchivedError, AbsenceStillDraftError, EditableAbsence } from "./absence.ts"
 import type { Period } from "./period.ts"
 
-// raised by the finds (and AbsenceViews.getAbsenceById)
+// raised by the find (and AbsenceViews.getAbsenceById)
 export class AbsenceNotFoundError extends Data.TaggedError("AbsenceNotFoundError")<{ readonly absenceId: AbsenceId }> {}
-export class AbsenceStillDraftError extends Data.TaggedError("AbsenceStillDraftError")<{ readonly absenceId: AbsenceId }> {}
-export class AbsenceAlreadyActiveError extends Data.TaggedError("AbsenceAlreadyActiveError")<{ readonly absenceId: AbsenceId }> {}
-export class AbsenceAlreadyArchivedError extends Data.TaggedError("AbsenceAlreadyArchivedError")<{ readonly absenceId: AbsenceId }> {}
 
 // raised by the rules and createPeriod
 export class NotAbsenceCreatorError extends Data.TaggedError("NotAbsenceCreatorError")<{

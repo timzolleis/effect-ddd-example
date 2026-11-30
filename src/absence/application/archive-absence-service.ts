@@ -3,10 +3,9 @@ import { DomainEventOutbox } from "../../shared/domain-events.ts"
 import type { OrganizationId } from "../../shared/ids.ts"
 import { Transactions } from "../../shared/transaction.ts"
 import type { AbsenceActor } from "../domain/absence-actor.ts"
-import { Absence, ArchiveAbsenceCommand } from "../domain/absence.ts"
+import { Absence, ArchiveAbsenceCommand, type AbsenceAlreadyArchivedError, type AbsenceStillDraftError } from "../domain/absence.ts"
 import type {
-  AbsenceAlreadyArchivedError, AbsenceChangedConcurrentlyError, AbsenceNotFoundError, AbsenceOngoingError,
-  AbsenceStillDraftError, NotAllowedToEditAbsenceError,
+  AbsenceChangedConcurrentlyError, AbsenceNotFoundError, AbsenceOngoingError, NotAllowedToEditAbsenceError,
 } from "../domain/absence-error.ts"
 import type { AbsenceId } from "../domain/absence-id.ts"
 import { AbsenceRepository } from "../domain/absence-repository.ts"
@@ -26,7 +25,8 @@ export class ArchiveAbsenceService extends Context.Service<ArchiveAbsenceService
     return ArchiveAbsenceService.of({
       archiveAbsence: Effect.fn("ArchiveAbsenceService.archiveAbsence")(function* ({ organizationId, actor, absenceId }) {
         const now = yield* DateTime.now
-        const absence = yield* absenceRepository.findActiveAbsenceById({ organizationId, absenceId })
+        const foundAbsence = yield* absenceRepository.findAbsenceById({ organizationId, absenceId })
+        const absence = yield* Effect.fromResult(Absence.narrow(ArchiveAbsenceCommand, foundAbsence))
         const event = yield* Effect.fromResult(Absence.decide({ absence, command: ArchiveAbsenceCommand.make({ actor }), now }))
         // atomic: the archive and its event commit together, or neither does
         yield* absenceRepository.updateAbsence({ before: absence, after: Absence.evolve({ absence, event }) }).pipe(

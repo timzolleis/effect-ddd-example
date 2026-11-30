@@ -2,10 +2,9 @@ import { Context, DateTime, Effect, Layer } from "effect"
 import { DomainEvents } from "../../shared/domain-events.ts"
 import type { OrganizationId } from "../../shared/ids.ts"
 import type { AbsenceActor } from "../domain/absence-actor.ts"
-import { Absence, RescheduleAbsenceCommand } from "../domain/absence.ts"
+import { Absence, RescheduleAbsenceCommand, type AbsenceAlreadyArchivedError } from "../domain/absence.ts"
 import type {
-  AbsenceAlreadyArchivedError, AbsenceChangedConcurrentlyError, AbsenceEditWindowClosedError, AbsenceNotFoundError,
-  InvalidPeriodError, NotAllowedToEditAbsenceError,
+  AbsenceChangedConcurrentlyError, AbsenceEditWindowClosedError, AbsenceNotFoundError, InvalidPeriodError, NotAllowedToEditAbsenceError,
 } from "../domain/absence-error.ts"
 import type { AbsenceId } from "../domain/absence-id.ts"
 import { AbsenceRepository } from "../domain/absence-repository.ts"
@@ -27,7 +26,8 @@ export class RescheduleAbsenceService extends Context.Service<RescheduleAbsenceS
     return RescheduleAbsenceService.of({
       rescheduleAbsence: Effect.fn("RescheduleAbsenceService.rescheduleAbsence")(function* ({ organizationId, actor, absenceId, from, to }) {
         const now = yield* DateTime.now
-        const absence = yield* absenceRepository.findEditableAbsenceById({ organizationId, absenceId })
+        const foundAbsence = yield* absenceRepository.findAbsenceById({ organizationId, absenceId })
+        const absence = yield* Effect.fromResult(Absence.narrow(RescheduleAbsenceCommand, foundAbsence))
         const event = yield* Effect.fromResult(Absence.decide({ absence, command: RescheduleAbsenceCommand.make({ actor, from, to }), now }))
         yield* absenceRepository.updateAbsence({ before: absence, after: Absence.evolve({ absence, event }) })
         yield* domainEvents.publishDomainEvent(event)

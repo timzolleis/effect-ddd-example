@@ -3,10 +3,9 @@ import { DomainEvents } from "../../shared/domain-events.ts"
 import type { OrganizationId, UserId } from "../../shared/ids.ts"
 import { OrganizationMembers } from "../../shared/organization-members.ts"
 import type { AbsenceActor } from "../domain/absence-actor.ts"
-import { Absence, ReassignAbsenceCommand } from "../domain/absence.ts"
+import { Absence, ReassignAbsenceCommand, type AbsenceAlreadyArchivedError } from "../domain/absence.ts"
 import type {
-  AbsenceAlreadyArchivedError, AbsenceChangedConcurrentlyError, AbsenceEditWindowClosedError, AbsenceNotFoundError,
-  AssigneeNotInOrganizationError, NotAllowedToAssignAbsenceError, NotAllowedToEditAbsenceError,
+  AbsenceChangedConcurrentlyError, AbsenceEditWindowClosedError, AbsenceNotFoundError, AssigneeNotInOrganizationError, NotAllowedToAssignAbsenceError, NotAllowedToEditAbsenceError,
 } from "../domain/absence-error.ts"
 import type { AbsenceId } from "../domain/absence-id.ts"
 import { AbsenceRepository } from "../domain/absence-repository.ts"
@@ -29,7 +28,8 @@ export class ReassignAbsenceService extends Context.Service<ReassignAbsenceServi
     return ReassignAbsenceService.of({
       reassignAbsence: Effect.fn("ReassignAbsenceService.reassignAbsence")(function* ({ organizationId, actor, absenceId, assigneeId }) {
         const now = yield* DateTime.now
-        const absence = yield* absenceRepository.findEditableAbsenceById({ organizationId, absenceId })
+        const foundAbsence = yield* absenceRepository.findAbsenceById({ organizationId, absenceId })
+        const absence = yield* Effect.fromResult(Absence.narrow(ReassignAbsenceCommand, foundAbsence))
         // after the find, so a missing absence is 404 before anything about the assignee
         const assigneeIsOrganizationMember = yield* organizationMembers.isOrganizationMember({ organizationId, userId: assigneeId })
         const command = ReassignAbsenceCommand.make({ actor, assigneeId, assigneeIsOrganizationMember })

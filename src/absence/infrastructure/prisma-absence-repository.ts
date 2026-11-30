@@ -3,29 +3,27 @@ import { AbsenceStatus, type Prisma } from "~prisma/client"
 import { PrismaService } from "~prisma/effect"
 import { dateTimeUtcFromDate } from "../../lib/date-time-utc-from-date.ts"
 import { withOptionalTag } from "../../lib/with-optional-tag.ts"
-import { ActiveAbsence, DraftAbsence, type Absence } from "../domain/absence.ts"
-import {
-  AbsenceAlreadyActiveError, AbsenceAlreadyArchivedError, AbsenceChangedConcurrentlyError, AbsenceNotFoundError,
-  AbsenceStillDraftError,
-} from "../domain/absence-error.ts"
+import { ActiveAbsence, ArchivedAbsence, DiscardedAbsence, DraftAbsence, type Absence } from "../domain/absence.ts"
+import { AbsenceChangedConcurrentlyError, AbsenceNotFoundError } from "../domain/absence-error.ts"
 import {
   AbsenceRepository, type FindAbsenceByIdInput, type InsertAbsenceInput, type PurgeArchivedAbsencesInput, type UpdateAbsenceInput,
 } from "../domain/absence-repository.ts"
 
-// No archivedAt: no find returns an archived or discarded absence.
 const absenceSelect = {
   id: true, organizationId: true, creatorId: true, assigneeId: true,
-  from: true, to: true, status: true, createdAt: true, updatedAt: true, activatedAt: true,
+  from: true, to: true, status: true, createdAt: true, updatedAt: true, activatedAt: true, archivedAt: true,
 } satisfies Prisma.AbsenceSelect
 
 type AbsenceRow = Prisma.AbsenceGetPayload<{ select: typeof absenceSelect }>
 
 const DraftAbsenceFromFields = withOptionalTag(DraftAbsence)
-const ActiveAbsenceFromFields = withOptionalTag(ActiveAbsence).mapFields((fields) => ({
-  ...fields,
-  // the column is nullable, the state isn't: a null fails the decode
-  activatedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(Schema.refine(Predicate.isNotNull)),
+// the columns are nullable, the states aren't: a null fails the decode
+const RequiredDateTimeUtc = Schema.NullOr(Schema.DateTimeUtc).pipe(Schema.refine(Predicate.isNotNull))
+const ActiveAbsenceFromFields = withOptionalTag(ActiveAbsence).mapFields((fields) => ({ ...fields, activatedAt: RequiredDateTimeUtc }))
+const ArchivedAbsenceFromFields = withOptionalTag(ArchivedAbsence).mapFields((fields) => ({
+  ...fields, activatedAt: RequiredDateTimeUtc, archivedAt: RequiredDateTimeUtc,
 }))
+const DiscardedAbsenceFromFields = withOptionalTag(DiscardedAbsence).mapFields((fields) => ({ ...fields, archivedAt: RequiredDateTimeUtc }))
 
 const absenceFieldsFromRow = (row: AbsenceRow) => ({
   absenceId: row.id,
@@ -45,6 +43,19 @@ const decodeActiveAbsence = (row: AbsenceRow) =>
   Schema.decodeEffect(ActiveAbsenceFromFields)({
     ...absenceFieldsFromRow(row),
     activatedAt: dateTimeUtcFromDate(row.activatedAt),
+  }).pipe(Effect.orDie)
+
+const decodeArchivedAbsence = (row: AbsenceRow) =>
+  Schema.decodeEffect(ArchivedAbsenceFromFields)({
+    ...absenceFieldsFromRow(row),
+    activatedAt: dateTimeUtcFromDate(row.activatedAt),
+    archivedAt: dateTimeUtcFromDate(row.archivedAt),
+  }).pipe(Effect.orDie)
+
+const decodeDiscardedAbsence = (row: AbsenceRow) =>
+  Schema.decodeEffect(DiscardedAbsenceFromFields)({
+    ...absenceFieldsFromRow(row),
+    archivedAt: dateTimeUtcFromDate(row.archivedAt),
   }).pipe(Effect.orDie)
 
 const absenceColumnsFromFields = (absence: Absence) => ({
@@ -74,7 +85,7 @@ export const PrismaAbsenceRepository = Layer.effect(AbsenceRepository, Effect.ge
   const prisma = yield* PrismaService
 
   // No row in the organization is the expected failure; any other Prisma error dies. An unknown status makes Match.exhaustive throw: a defect.
-  const findDraftAbsenceById = Effect.fn("PrismaAbsenceRepository.findDraftAbsenceById")(
+  const findAbsenceById = Effect.fn("PrismaAbsenceRepository.findAbsenceById")(
     function* ({ organizationId, absenceId }: FindAbsenceByIdInput) {
       const row = yield* prisma.absence.findUniqueOrThrow({ where: { id: absenceId, organizationId }, select: absenceSelect }).pipe(
         Effect.catchTag(
@@ -84,48 +95,10 @@ export const PrismaAbsenceRepository = Layer.effect(AbsenceRepository, Effect.ge
         ),
       )
       return yield* Match.value(row.status).pipe(
-        Match.when("draft", () => decodeDraftAbsence(row)),
-        Match.when("active", () => new AbsenceAlreadyActiveError({ absenceId })),
-        Match.when("archived", () => new AbsenceAlreadyArchivedError({ absenceId })),
-        Match.when("discarded", () => new AbsenceAlreadyArchivedError({ absenceId })),
-        Match.exhaustive,
-      )
-    },
-  )
-
-  const findActiveAbsenceById = Effect.fn("PrismaAbsenceRepository.findActiveAbsenceById")(
-    function* ({ organizationId, absenceId }: FindAbsenceByIdInput) {
-      const row = yield* prisma.absence.findUniqueOrThrow({ where: { id: absenceId, organizationId }, select: absenceSelect }).pipe(
-        Effect.catchTag(
-          "PrismaRecordNotFoundError",
-          () => new AbsenceNotFoundError({ absenceId }),
-          (error) => Effect.die(error),
-        ),
-      )
-      return yield* Match.value(row.status).pipe(
-        Match.when("draft", () => new AbsenceStillDraftError({ absenceId })),
+        Match.when("draft", (): Effect.Effect<Absence> => decodeDraftAbsence(row)),
         Match.when("active", () => decodeActiveAbsence(row)),
-        Match.when("archived", () => new AbsenceAlreadyArchivedError({ absenceId })),
-        Match.when("discarded", () => new AbsenceAlreadyArchivedError({ absenceId })),
-        Match.exhaustive,
-      )
-    },
-  )
-
-  const findEditableAbsenceById = Effect.fn("PrismaAbsenceRepository.findEditableAbsenceById")(
-    function* ({ organizationId, absenceId }: FindAbsenceByIdInput) {
-      const row = yield* prisma.absence.findUniqueOrThrow({ where: { id: absenceId, organizationId }, select: absenceSelect }).pipe(
-        Effect.catchTag(
-          "PrismaRecordNotFoundError",
-          () => new AbsenceNotFoundError({ absenceId }),
-          (error) => Effect.die(error),
-        ),
-      )
-      return yield* Match.value(row.status).pipe(
-        Match.when("draft", () => decodeDraftAbsence(row)),
-        Match.when("active", () => decodeActiveAbsence(row)),
-        Match.when("archived", () => new AbsenceAlreadyArchivedError({ absenceId })),
-        Match.when("discarded", () => new AbsenceAlreadyArchivedError({ absenceId })),
+        Match.when("archived", () => decodeArchivedAbsence(row)),
+        Match.when("discarded", () => decodeDiscardedAbsence(row)),
         Match.exhaustive,
       )
     },
@@ -164,9 +137,7 @@ export const PrismaAbsenceRepository = Layer.effect(AbsenceRepository, Effect.ge
   )
 
   return AbsenceRepository.of({
-    findDraftAbsenceById,
-    findActiveAbsenceById,
-    findEditableAbsenceById,
+    findAbsenceById,
     insertAbsence,
     updateAbsence,
     purgeArchivedAbsences,

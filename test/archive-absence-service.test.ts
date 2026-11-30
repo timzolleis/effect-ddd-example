@@ -55,7 +55,7 @@ describe("ArchiveAbsenceService: the archive and its event commit together", () 
 
   const absence = makeActiveAbsence()
   const StaleRepository = Layer.mock(AbsenceRepository, {
-    findActiveAbsenceById: () => Effect.succeed(absence),
+    findAbsenceById: () => Effect.succeed(absence),
     updateAbsence: () => Effect.fail(new AbsenceChangedConcurrentlyError({ absenceId: absence.absenceId })),
   })
   layer(ArchiveAbsenceService.layer.pipe(Layer.provide([StaleRepository, PrismaHostLayer]), Layer.provideMerge(PrismaLayer)))((it) => {
