@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { SchemaAST, type Schema } from "effect"
 import { AbsenceVisibility, absenceVisibilityFromReader } from "../src/absence/domain/absence-actor.ts"
 import * as AbsenceErrors from "../src/absence/domain/absence-error.ts"
+import { AbsenceAlreadyActiveError, AbsenceAlreadyArchivedError, AbsenceStillDraftError } from "../src/absence/domain/absence.ts"
 import { absenceHttpErrorFromAbsenceError } from "../src/absence/http/absence-http-errors.ts"
 import { absenceActorFromPermissions } from "../src/absence/infrastructure/absence-permissions.ts"
 import { alice, at, makeActor, organizationId, otherOrganizationId, unknownAbsenceId } from "./support.ts"
@@ -40,9 +41,9 @@ describe("absenceHttpErrorFromAbsenceError", () => {
   const period = { from: now, to: now }
   it.each([
     [new AbsenceErrors.AbsenceNotFoundError({ absenceId }), 404],
-    [new AbsenceErrors.AbsenceStillDraftError({ absenceId }), 409],
-    [new AbsenceErrors.AbsenceAlreadyActiveError({ absenceId }), 409],
-    [new AbsenceErrors.AbsenceAlreadyArchivedError({ absenceId }), 409],
+    [new AbsenceStillDraftError({ absenceId }), 409],
+    [new AbsenceAlreadyActiveError({ absenceId }), 409],
+    [new AbsenceAlreadyArchivedError({ absenceId }), 409],
     [new AbsenceErrors.NotAbsenceCreatorError({ absenceId, actorId }), 403],
     [new AbsenceErrors.NotAllowedToEditAbsenceError({ absenceId, actorId, absenceState: "DraftAbsence" }), 403],
     [new AbsenceErrors.NotAllowedToDeleteAbsenceError({ absenceId, actorId, absenceState: "ActiveAbsence" }), 403],

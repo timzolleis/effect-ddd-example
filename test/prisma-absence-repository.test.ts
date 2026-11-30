@@ -1,7 +1,7 @@
 import { describe, expect, layer } from "@effect/vitest"
 import { Cause, DateTime, Effect, Exit, Layer, Match } from "effect"
 import { AbsenceStatus } from "~prisma/client"
-import { AbsenceRepository, type FindAbsenceByIdInput } from "../src/absence/domain/absence-repository.ts"
+import { AbsenceRepository } from "../src/absence/domain/absence-repository.ts"
 import { Absence, AbsenceArchivedEvent, type ActiveAbsence } from "../src/absence/domain/absence.ts"
 import { PrismaAbsenceRepository } from "../src/absence/infrastructure/prisma-absence-repository.ts"
 import {
@@ -22,7 +22,7 @@ const statusColumns = (absence: Absence) => Match.valueTags(absence, {
 })
 
 // A state's row, written directly with Prisma; overrides make a row no write produces.
-const insertAbsenceRow = <A extends Absence>(absence: A, overrides: { readonly activatedAt?: Date | null } = {}) =>
+const insertAbsenceRow = <A extends Absence>(absence: A, overrides: { readonly activatedAt?: Date | null; readonly archivedAt?: Date | null } = {}) =>
   Effect.promise(() => prismaClient.absence.create({
     data: {
       id: absence.absenceId, organizationId: absence.organizationId, creatorId: absence.creatorId, assigneeId: absence.assigneeId,
@@ -41,29 +41,21 @@ const outcome = <A, E extends { readonly _tag: string }>(effect: Effect.Effect<A
     Exit.isSuccess(exit) ? "ok" : Cause.hasDies(exit.cause) ? "die" : Cause.findErrorOption(exit.cause).pipe((option) => option._tag === "Some" ? option.value._tag : "?")))
 
 layer(TestLayer)("PrismaAbsenceRepository", (it) => {
-  describe("finds let through only their states", () => {
-    const table = [
-      ["findDraftAbsenceById", { draft: "ok", active: "AbsenceAlreadyActiveError", archived: "AbsenceAlreadyArchivedError", discarded: "AbsenceAlreadyArchivedError" }],
-      ["findActiveAbsenceById", { draft: "AbsenceStillDraftError", active: "ok", archived: "AbsenceAlreadyArchivedError", discarded: "AbsenceAlreadyArchivedError" }],
-      ["findEditableAbsenceById", { draft: "ok", active: "ok", archived: "AbsenceAlreadyArchivedError", discarded: "AbsenceAlreadyArchivedError" }],
-    ] as const
-    for (const [find, expectedByStatus] of table) {
-      for (const [status, expected] of Object.entries(expectedByStatus)) {
-        it.effect(`${find}: ${status} → ${expected}`, () => Effect.gen(function* () {
-          yield* reset
-          const { absenceId } = yield* insertAbsenceRow(absenceInState[status as keyof typeof absenceInState]())
-          const absenceRepository = yield* AbsenceRepository
-          const findAbsence: (input: FindAbsenceByIdInput) => Effect.Effect<unknown, { readonly _tag: string }> = absenceRepository[find]
-          expect(yield* outcome(findAbsence({ organizationId, absenceId }))).toBe(expected)
-        }))
-      }
+  describe("findAbsenceById returns every state", () => {
+    for (const [status, makeAbsence] of Object.entries(absenceInState)) {
+      it.effect(`${status} → the state it holds`, () => Effect.gen(function* () {
+        yield* reset
+        const absence = yield* insertAbsenceRow(makeAbsence())
+        const absenceRepository = yield* AbsenceRepository
+        expect(yield* absenceRepository.findAbsenceById({ organizationId, absenceId: absence.absenceId })).toEqual(absence)
+      }))
     }
 
     it.effect("another organization's absence → AbsenceNotFoundError", () => Effect.gen(function* () {
       yield* reset
       const { absenceId } = yield* insertAbsenceRow(makeDraftAbsence())
       const absenceRepository = yield* AbsenceRepository
-      expect(yield* outcome(absenceRepository.findDraftAbsenceById({ organizationId: otherOrganizationId, absenceId })))
+      expect(yield* outcome(absenceRepository.findAbsenceById({ organizationId: otherOrganizationId, absenceId })))
         .toBe("AbsenceNotFoundError")
     }))
 
@@ -71,7 +63,14 @@ layer(TestLayer)("PrismaAbsenceRepository", (it) => {
       yield* reset
       const { absenceId } = yield* insertAbsenceRow(makeActiveAbsence(), { activatedAt: null })
       const absenceRepository = yield* AbsenceRepository
-      expect(yield* outcome(absenceRepository.findActiveAbsenceById({ organizationId, absenceId }))).toBe("die")
+      expect(yield* outcome(absenceRepository.findAbsenceById({ organizationId, absenceId }))).toBe("die")
+    }))
+
+    it.effect("an archived row without archivedAt is corrupt → die", () => Effect.gen(function* () {
+      yield* reset
+      const { absenceId } = yield* insertAbsenceRow(makeArchivedAbsence(), { archivedAt: null })
+      const absenceRepository = yield* AbsenceRepository
+      expect(yield* outcome(absenceRepository.findAbsenceById({ organizationId, absenceId }))).toBe("die")
     }))
   })
 
