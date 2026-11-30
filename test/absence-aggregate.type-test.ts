@@ -149,8 +149,6 @@ Absence.evolve({
 expectTrue<Equal<AbsenceState, DraftAbsence | ActiveAbsence | ArchivedAbsence | DiscardedAbsence>>()
 expectTrue<Equal<keyof typeof Absence.events, AbsenceEvent["_tag"]>>()
 expectTrue<Equal<AbsenceEvent, AbsenceDraftedEvent | AbsenceRescheduledEvent | AbsenceReassignedEvent | AbsenceActivatedEvent | AbsenceArchivedEvent | AbsenceWithdrawnEvent>>()
-expectTrue<Equal<Aggregate.Accepts<typeof Absence, "ArchivedAbsence">, never>>()
-expectTrue<Equal<Aggregate.AcceptedIn<typeof Absence, "ArchiveAbsenceCommand">, "ActiveAbsence">>()
 
 const narrowedForArchive = Absence.narrow(ArchiveAbsenceCommand, anyAbsence)
 expectTrue<Equal<typeof narrowedForArchive, Result.Result<ActiveAbsence, AbsenceStillDraftError | AbsenceAlreadyArchivedError>>>()

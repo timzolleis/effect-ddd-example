@@ -240,25 +240,4 @@ describe("Aggregate schemas", () => {
     expect(Absence.commands.WithdrawAbsenceCommand).toBe(WithdrawAbsenceCommand)
     expect(Absence.events.AbsenceArchivedEvent).toBe(AbsenceArchivedEvent)
   })
-
-  it("lists the commands each state accepts, from the from lists", () => {
-    expect(Absence.accepts).toEqual({
-      initial: ["DraftAbsenceCommand"],
-      DraftAbsence: ["RescheduleAbsenceCommand", "ReassignAbsenceCommand", "ActivateAbsenceCommand", "WithdrawAbsenceCommand"],
-      ActiveAbsence: ["RescheduleAbsenceCommand", "ReassignAbsenceCommand", "ArchiveAbsenceCommand", "WithdrawAbsenceCommand"],
-      ArchivedAbsence: [],
-      DiscardedAbsence: [],
-    })
-  })
-
-  it("lists the states each command is accepted in, from the from lists", () => {
-    expect(Absence.acceptedIn).toEqual({
-      DraftAbsenceCommand: ["initial"],
-      RescheduleAbsenceCommand: ["DraftAbsence", "ActiveAbsence"],
-      ReassignAbsenceCommand: ["DraftAbsence", "ActiveAbsence"],
-      ActivateAbsenceCommand: ["DraftAbsence"],
-      ArchiveAbsenceCommand: ["ActiveAbsence"],
-      WithdrawAbsenceCommand: ["DraftAbsence", "ActiveAbsence"],
-    })
-  })
 })

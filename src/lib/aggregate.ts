@@ -109,10 +109,6 @@ type RegistrationOfEvent<Registrations extends AnyRegistrations, EventTag> = {
   [CommandTag in keyof Registrations]: Registrations[CommandTag]["event"] extends { readonly _tag: EventTag } ? Registrations[CommandTag] : never
 }[keyof Registrations]
 type StateInput<Name extends string, State> = [State] extends [never] ? {} : StateArgument<Name, State>
-type StateTagsOfRegistration<Entry extends { readonly state: unknown }> = [Entry["state"]] extends [never] ? "initial" : TagOf<Entry["state"]>
-type CommandTagsAcceptedIn<Registrations extends AnyRegistrations, StateTag> = {
-  [CommandTag in keyof Registrations]: StateTag extends StateTagsOfRegistration<Registrations[CommandTag]> ? CommandTag : never
-}[keyof Registrations]
 type ContractsOnStates<Registrations extends AnyRegistrations> = {
   [CommandTag in keyof Registrations]: [Registrations[CommandTag]["state"]] extends [never] ? never : Registrations[CommandTag]["contract"]
 }[keyof Registrations]
@@ -172,8 +168,6 @@ export type Aggregate<
   readonly events: {
     readonly [Tag in EventUnion<Registrations>["_tag"]]: RegistrationOfEvent<Registrations, Tag>["contract"]["event"]
   }
-  readonly accepts: { readonly [StateTag in "initial" | keyof States]: ReadonlyArray<CommandTagsAcceptedIn<Registrations, StateTag>> }
-  readonly acceptedIn: { readonly [CommandTag in keyof Registrations]: ReadonlyArray<StateTagsOfRegistration<Registrations[CommandTag]>> }
   readonly narrow: <Contract extends ContractsOnStates<Registrations>>(
     command: Contract,
     state: TypeUnion<States>,
@@ -191,12 +185,7 @@ export type Aggregate<
 
 export declare namespace Aggregate {
   export type State<Self extends { readonly states: AnySchemasByTag }> = TypeUnion<Self["states"]>
-  export type Command<Self extends { readonly commands: AnySchemasByTag }> = TypeUnion<Self["commands"]>
   export type Event<Self extends { readonly events: AnySchemasByTag }> = TypeUnion<Self["events"]>
-  export type Accepts<Self extends { readonly accepts: object }, StateTag extends keyof Self["accepts"]> =
-    Self["accepts"][StateTag] extends ReadonlyArray<infer Tag> ? Tag : never
-  export type AcceptedIn<Self extends { readonly acceptedIn: object }, CommandTag extends keyof Self["acceptedIn"]> =
-    Self["acceptedIn"][CommandTag] extends ReadonlyArray<infer StateTag> ? StateTag : never
 }
 
 type DecisionOf<Contract extends CommandContract> = Contract["event"]["Type"] | Result.Result<Contract["event"]["Type"], unknown>
@@ -308,18 +297,12 @@ const builderOf = (
       const next = handler({ event: input.event, [stateArgumentName]: stateFields })
       return "_tag" in next ? next : states[_tag]!.make(next)
     }
-    const stateTags = ["initial", ...Object.keys(definition.states)]
     return {
       name,
       states: definition.states,
       commands: definition.commands,
       refused: definition.refused,
       events: Object.fromEntries(registrations.map(({ eventTag, contract }) => [eventTag, contract.event])),
-      accepts: Object.fromEntries(stateTags.map((stateTag) => [
-        stateTag,
-        registrations.filter(({ fromStateTags }) => fromStateTags.includes(stateTag)).map(({ commandTag }) => commandTag),
-      ])),
-      acceptedIn: Object.fromEntries(registrations.map(({ commandTag, fromStateTags }) => [commandTag, fromStateTags])),
       narrow,
       decide,
       evolve,
