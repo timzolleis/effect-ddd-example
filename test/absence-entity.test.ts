@@ -3,12 +3,12 @@ import { describe, expect, layer } from "@effect/vitest"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Effect, Layer } from "effect"
+import { DateTime, Effect, Layer } from "effect"
 import { Actor, Fn, ShemProvider } from "shem"
 import { absenceEntity, AbsenceEntity, ProjectAbsence } from "../src/absence/actor/absence-entity.ts"
 import { AbsenceVisibility } from "../src/absence/domain/absence-actor.ts"
 import {
-  AbsenceAlreadyArchivedError, AbsenceStillDraftError, type ActiveAbsence,
+  AbsenceAlreadyArchivedError, AbsenceStillDraftError, type ActiveAbsence, type ArchivedAbsence,
 } from "../src/absence/domain/absence.ts"
 import {
   AbsenceChangedConcurrentlyError, AbsenceNotFoundError, AbsenceOngoingError, NotAllowedToEditAbsenceError,
@@ -42,6 +42,19 @@ const projectedRow = (absenceId: AbsenceId, revision: number) => Effect.gen(func
 
 const aliceActor = makeActor({ userId: alice })
 const drafting = { actor: aliceActor, assigneeId: alice, assigneeIsOrganizationMember: true, from: at("2026-03-01T00:00:00Z"), to: at("2026-03-02T00:00:00Z") }
+
+// ── Time-driven: the periodEnds schedule ──
+
+const nowPlus = (millis: number) => DateTime.add(DateTime.nowUnsafe(), { milliseconds: millis })
+// an active absence whose period ends `millis` from now (drafted and activated now, so the edit window is open)
+const activeEndingIn = (absenceId: AbsenceId, millis: number) => Effect.gen(function* () {
+  const now = DateTime.nowUnsafe()
+  yield* client(absenceId).draft({ ...drafting, from: DateTime.subtract(now, { hours: 1 }), to: nowPlus(millis), now })
+  yield* client(absenceId).activate({ actor: aliceActor, now })
+})
+const stateAfter = (absenceId: AbsenceId, millis: number) => Effect.andThen(Effect.sleep(`${millis} millis`), client(absenceId).get())
+const expiredEvents = (absenceId: AbsenceId) =>
+  host.publishedEvents.filter((event) => event._tag === "AbsenceExpiredEvent" && event.absenceId === absenceId).length
 
 layer(boot(ShemProvider.memoryStore), { excludeTestServices: true })("absence actor", (it) => {
   it.effect("draft → activate → archive: the state, the events, and the projected row the views read", () => Effect.gen(function* () {
@@ -119,6 +132,41 @@ layer(boot(ShemProvider.memoryStore), { excludeTestServices: true })("absence ac
     expect(row.from.toISOString()).toBe(new Date(Number(final.period.from.epochMilliseconds)).toISOString())
   }))
 
+
+  describe("periodEnds: an active absence archives itself when its period ends", () => {
+    it.effect("the timer fires at period.to: archived, decided with now = period.to, projected, published once", () => Effect.gen(function* () {
+      yield* reset
+      const absenceId = generateAbsenceId()
+      yield* activeEndingIn(absenceId, 300)
+      expect((yield* client(absenceId).get())._tag).toBe("ActiveAbsence")
+      const archived = (yield* stateAfter(absenceId, 600)) as ArchivedAbsence
+      expect(archived._tag).toBe("ArchivedAbsence")
+      expect(DateTime.toEpochMillis(archived.archivedAt)).toBe(DateTime.toEpochMillis(archived.period.to))
+      expect((yield* projectedRow(absenceId, 3)).status).toBe("archived")
+      expect(expiredEvents(absenceId)).toBe(1)
+    }))
+
+    it.effect("a reschedule moves the timer", () => Effect.gen(function* () {
+      yield* reset
+      const absenceId = generateAbsenceId()
+      yield* activeEndingIn(absenceId, 300)
+      const now = DateTime.nowUnsafe()
+      yield* client(absenceId).reschedule({ actor: aliceActor, from: DateTime.subtract(now, { hours: 1 }), to: nowPlus(900), now })
+      expect((yield* stateAfter(absenceId, 500))._tag).toBe("ActiveAbsence")   // the old time passed: nothing
+      expect((yield* stateAfter(absenceId, 800))._tag).toBe("ArchivedAbsence")
+      expect(expiredEvents(absenceId)).toBe(1)
+    }))
+
+    it.effect("a withdraw cancels it", () => Effect.gen(function* () {
+      yield* reset
+      const absenceId = generateAbsenceId()
+      yield* activeEndingIn(absenceId, 300)
+      yield* client(absenceId).withdraw({ actor: aliceActor, now: DateTime.nowUnsafe() })
+      yield* Effect.sleep("600 millis")
+      expect(expiredEvents(absenceId)).toBe(0)
+    }))
+  })
+
   it.effect("the projection guard: a repeat or a late, older revision leaves the row as it is", () => Effect.gen(function* () {
     yield* reset
     const active = makeActiveAbsence()
@@ -126,9 +174,9 @@ layer(boot(ShemProvider.memoryStore), { excludeTestServices: true })("absence ac
     // through the function's own client, as the actor's trigger calls it
     const projectAbsence = Fn.client(ProjectAbsence)
     const projection = PrismaProjectAbsence.pipe(Layer.provide(PrismaLayer))
-    yield* projectAbsence({ revision: 2, absence: later }).pipe(Effect.provide(projection))
-    yield* projectAbsence({ revision: 2, absence: later }).pipe(Effect.provide(projection))    // a repeat
-    yield* projectAbsence({ revision: 1, absence: active }).pipe(Effect.provide(projection))   // late, older
+    yield* projectAbsence({ revision: 2, state: later }).pipe(Effect.provide(projection))
+    yield* projectAbsence({ revision: 2, state: later }).pipe(Effect.provide(projection))    // a repeat
+    yield* projectAbsence({ revision: 1, state: active }).pipe(Effect.provide(projection))   // late, older
     const row = yield* Effect.promise(() => prismaClient.absence.findUniqueOrThrow({ where: { id: active.absenceId } }))
     expect([row.revision, row.assigneeId]).toEqual([2, bob])
   }))
@@ -152,6 +200,14 @@ layer(Layer.empty, { excludeTestServices: true })("absence actor across a restar
       return yield* client(absenceId).get()
     }).pipe(Effect.provide(boot(store)))
 
+    expect(archived._tag).toBe("ArchivedAbsence")
+  }))
+  it.effect("a timer set before a restart fires after it", () => Effect.gen(function* () {
+    yield* reset
+    const store = ShemProvider.sqliteStore(join(mkdtempSync(join(tmpdir(), "absence-shem-")), "shem.db"))
+    const absenceId = generateAbsenceId()
+    yield* activeEndingIn(absenceId, 800).pipe(Effect.provide(boot(store)))   // the first process ends here
+    const archived = yield* stateAfter(absenceId, 1500).pipe(Effect.provide(boot(store)))
     expect(archived._tag).toBe("ArchivedAbsence")
   }))
 })

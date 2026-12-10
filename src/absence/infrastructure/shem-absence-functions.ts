@@ -9,7 +9,7 @@ import { absenceRowFromState } from "./prisma-absence-repository.ts"
 
 // Delivery is at least once and unordered: the guard keeps the row at the highest revision seen, so a repeat or a late
 // arrival is a no-op. AbsenceViews reads the same table, unchanged.
-export const PrismaProjectAbsence = Fn.implement(ProjectAbsence)(({ revision, absence }) => Effect.gen(function* () {
+export const PrismaProjectAbsence = Fn.implement(ProjectAbsence)(({ revision, state: absence }) => Effect.gen(function* () {
   const prisma = yield* PrismaService
   const row = absenceRowFromState(absence)
   yield* prisma.$executeRaw(Prisma.sql`

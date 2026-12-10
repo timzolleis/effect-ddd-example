@@ -67,6 +67,67 @@ All 117 existing tests and the 7 new ones pass. `check:doc` already failed on ma
 - `purgeArchivedAbsences`: deleting a row would leave the actor's state in Shem's store; I didn't look for an actor-removal API
 - Load or latency measurements
 
+## Round 2: the aggregate as a typed layer over the actor
+
+`src/lib/aggregate-actor.ts` (`AggregateActor.make`) derives the actor from the aggregate, so the hand-written actor
+(183 lines) is now 31 lines of configuration (`src/absence/actor/absence-entity.ts`):
+
+```ts
+AggregateActor.make(Absence, {
+  key: { organizationId: OrganizationId, absenceId: AbsenceId },
+  notFound: AbsenceNotFoundError,
+  alreadyExists: AbsenceChangedConcurrentlyError,
+  schedules: { periodEnds: { command: ExpireAbsenceCommand, at: (absence) => /* period.to while active */ } },
+})
+```
+
+- **One method per command, named from its tag** (`ArchiveAbsenceCommand` → `archive`).
+  - The argument is the command's input, minus the key's fields, plus `now`.
+  - The error is the command's rule errors, plus the refusals of the states it doesn't accept, plus not-found (or already-exists for a create).
+  - Probed: the derived types equal the hand-written ones, e.g. `archive` fails with exactly
+    `AbsenceAlreadyArchivedError | AbsenceNotFoundError | AbsenceOngoingError | AbsenceStillDraftError | NotAllowedToEditAbsenceError`.
+- **Generated around each command:** `get`, the `project` and `publish` functions, the state Schema with a `revision`, and the turn itself (narrow → decide → evolve → save, project, publish).
+- **`aggregate.ts` gains two things**, a change that would go to the effect-ddd registry:
+  - a runtime `accepts` map (which states each command takes);
+  - `Aggregate.CommandErrors`, read through a declared-only `~registrations` property.
+
+### Schedules: time as system commands
+
+A schedule names a system command and reads its due time from the state:
+- **When the time changes**, the turn sets a durable timer.
+- **When the timer fires**, the command is decided with `now` = that time, so the decide stays deterministic.
+- **A reschedule** replaces the timer: Shem's one-slot replaces an open request.
+- **A state with no time** cancels it.
+- **A refusal** at fire time changes nothing.
+
+The domain gained `ExpireAbsenceCommand` → `AbsenceExpiredEvent` → `ArchivedAbsence`: a system intent with no actor,
+guarded by the existing `cannotArchiveWhileOngoingRule`.
+
+Tests:
+- it fires at `period.to`, with `archivedAt` equal to `period.to`;
+- a reschedule moves it;
+- a withdraw cancels it;
+- a timer set before a restart fires after it (SQLite store).
+
+Mutation-checked: dropping the reschedule, or not ignoring the interrupted timer, fails the reschedule test. Cancelling
+on withdraw can't be observed: the expiry would be refused on the archived state anyway.
+
+128 tests pass, the 117 original among them.
+
+### Syncing values from events and timers (not built)
+
+- **Periodic sync** (pull an outside value every N minutes):
+  1. A schedule whose `at` is `lastSyncedAt + interval`.
+  2. Its turn requests a function that does the I/O.
+  3. The response becomes a system command carrying the fetched value.
+  4. The new state's `at` moves forward, so it repeats.
+
+  This needs one more option in the wrapper: a schedule that requests a function before deciding. Each actor keeps its own durable timer.
+- **Event-driven sync** (another module's event changes this one):
+  - The subscriber is a function that triggers a system command on the affected actors.
+  - Finding which actors are affected is a query against the projection: Shem can't list actors.
+  - Events and triggers arrive in any order and at least once, so the command carries a version or timestamp, and the decide refuses or ignores older ones.
+
 ## Verdict
 
 The aggregate carries over cleanly, and the actor removes the concurrency retry, the transaction plumbing and the
