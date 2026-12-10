@@ -165,6 +165,10 @@ export type Aggregate<
   readonly states: States
   readonly commands: Commands
   readonly refused: Refused
+  /** (declared only) the registrations, read covariantly by Aggregate.Registrations */
+  readonly "~registrations"?: Registrations
+  /** Per command tag, the state tags it accepts; a create accepts ["initial"]. */
+  readonly accepts: { readonly [CommandTag in keyof Registrations]: ReadonlyArray<string> }
   readonly events: {
     readonly [Tag in EventUnion<Registrations>["_tag"]]: RegistrationOfEvent<Registrations, Tag>["contract"]["event"]
   }
@@ -186,6 +190,19 @@ export type Aggregate<
 export declare namespace Aggregate {
   export type State<Self extends { readonly states: AnySchemasByTag }> = TypeUnion<Self["states"]>
   export type Event<Self extends { readonly events: AnySchemasByTag }> = TypeUnion<Self["events"]>
+  export type Registrations<Self> = Self extends { readonly "~registrations"?: infer Registrations extends AnyRegistrations } ? Registrations : never
+  /** A command's own errors: its rules' (rejects without refusals) and, for an .on, the refusals of the states it doesn't accept. */
+  export type CommandErrors<Self, CommandTag> = Self extends {
+    readonly states: infer States extends AnySchemasByTag
+    readonly refused: infer Refused extends ReadonlyArray<AnyRefusal>
+    readonly "~registrations"?: infer Registrations extends AnyRegistrations
+  }
+    ? | InstanceOf<NotRefusal<RegistrationOf<Registrations, CommandTag>["contract"]["rejects"][number]>>
+      | ([RegistrationOf<Registrations, CommandTag>["state"]] extends [never] ? never
+        : RefusalOfRegistration<States, Refused, RegistrationOf<Registrations, CommandTag>>)
+    : never
+  /** The state a command's decide takes: never for a create. */
+  export type StateOfCommand<Self, CommandTag> = RegistrationOf<Registrations<Self>, CommandTag>["state"]
 }
 
 type DecisionOf<Contract extends CommandContract> = Contract["event"]["Type"] | Result.Result<Contract["event"]["Type"], unknown>
@@ -302,6 +319,7 @@ const builderOf = (
       states: definition.states,
       commands: definition.commands,
       refused: definition.refused,
+      accepts: Object.fromEntries(registrations.map(({ commandTag, fromStateTags }) => [commandTag, fromStateTags])),
       events: Object.fromEntries(registrations.map(({ eventTag, contract }) => [eventTag, contract.event])),
       narrow,
       decide,

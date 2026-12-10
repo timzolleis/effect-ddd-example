@@ -34,6 +34,8 @@ export class AbsenceRescheduledEvent extends Schema.Opaque<AbsenceRescheduledEve
 export class AbsenceReassignedEvent  extends Schema.Opaque<AbsenceReassignedEvent>()(Schema.TaggedStruct("AbsenceReassignedEvent",  { ...absenceEventFields, assigneeId: UserId, previousAssigneeId: UserId })) {}
 export class AbsenceActivatedEvent   extends Schema.Opaque<AbsenceActivatedEvent>()(Schema.TaggedStruct("AbsenceActivatedEvent",   { ...absenceEventFields })) {}
 export class AbsenceArchivedEvent    extends Schema.Opaque<AbsenceArchivedEvent>()(Schema.TaggedStruct("AbsenceArchivedEvent",    { ...absenceEventFields })) {}
+// A system event: no actor. absenceEventFields carries actorId, so the fields are written out.
+export class AbsenceExpiredEvent     extends Schema.Opaque<AbsenceExpiredEvent>()(Schema.TaggedStruct("AbsenceExpiredEvent",     { absenceId: AbsenceId, organizationId: OrganizationId, occurredOn: Schema.DateTimeUtc })) {}
 export class AbsenceWithdrawnEvent   extends Schema.Opaque<AbsenceWithdrawnEvent>()(Schema.TaggedStruct("AbsenceWithdrawnEvent",   { ...absenceEventFields })) {}
 
 export class DraftAbsenceCommand extends Aggregate.Command<DraftAbsenceCommand>()("DraftAbsenceCommand", {
@@ -64,6 +66,12 @@ export class ArchiveAbsenceCommand extends Aggregate.Command<ArchiveAbsenceComma
   event: AbsenceArchivedEvent,
   rejects: [NotAllowedToEditAbsenceError, AbsenceOngoingError],
 }) {}
+// A system intent: an active absence whose period has ended is archived. No actor; time decides it.
+export class ExpireAbsenceCommand extends Aggregate.Command<ExpireAbsenceCommand>()("ExpireAbsenceCommand", {
+  input: {},
+  event: AbsenceExpiredEvent,
+  rejects: [AbsenceOngoingError],
+}) {}
 export class WithdrawAbsenceCommand extends Aggregate.Command<WithdrawAbsenceCommand>()("WithdrawAbsenceCommand", {
   input: { actor: AbsenceActor },
   event: AbsenceWithdrawnEvent,
@@ -76,7 +84,8 @@ export const Absence = Aggregate.make("Absence", {
   id: AbsenceId,
   states: { DraftAbsence, ActiveAbsence, ArchivedAbsence, DiscardedAbsence },
   commands: {
-    DraftAbsenceCommand, RescheduleAbsenceCommand, ReassignAbsenceCommand, ActivateAbsenceCommand, ArchiveAbsenceCommand, WithdrawAbsenceCommand,
+    DraftAbsenceCommand, RescheduleAbsenceCommand, ReassignAbsenceCommand, ActivateAbsenceCommand, ArchiveAbsenceCommand, ExpireAbsenceCommand,
+    WithdrawAbsenceCommand,
   },
   refused: [AbsenceStillDraftError, AbsenceAlreadyActiveError, AbsenceAlreadyArchivedError],
 })
@@ -135,6 +144,13 @@ export const Absence = Aggregate.make("Absence", {
       return AbsenceArchivedEvent.make({
         absenceId: absence.absenceId, organizationId: absence.organizationId, actorId: command.actor.userId, occurredOn: now,
       })
+    }),
+    evolve: ({ absence, event }) => ArchivedAbsence.make({ ...absence, archivedAt: event.occurredOn, updatedAt: event.occurredOn }),
+  })
+  .on([ActiveAbsence], ExpireAbsenceCommand, {
+    decide: ({ absence, now }) => Result.gen(function* () {
+      yield* cannotArchiveWhileOngoingRule({ absence, now })
+      return AbsenceExpiredEvent.make({ absenceId: absence.absenceId, organizationId: absence.organizationId, occurredOn: now })
     }),
     evolve: ({ absence, event }) => ArchivedAbsence.make({ ...absence, archivedAt: event.occurredOn, updatedAt: event.occurredOn }),
   })

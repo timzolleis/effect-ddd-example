@@ -18,11 +18,12 @@
     "@paralleldrive/cuid2": "^3.3.0",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
-    "effect": "^4.0.5",
-    "pg": "^8.23.1"
+    "effect": "^4.1.2",
+    "pg": "^8.23.1",
+    "shem": "file:.shem/shem"
   },
   "devDependencies": {
-    "@effect/vitest": "^4.0.5",
+    "@effect/vitest": "^4.1.2",
     "@types/node": "^26.6.5",
     "@types/pg": "^8.23.1",
     "effect-prisma-generator": "^0.11.0",

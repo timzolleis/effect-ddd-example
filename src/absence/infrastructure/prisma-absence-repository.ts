@@ -143,3 +143,6 @@ export const PrismaAbsenceRepository = Layer.effect(AbsenceRepository, Effect.ge
     purgeArchivedAbsences,
   })
 }))
+
+// spike: the Shem projection writes the same row
+export { absenceRowFromState }

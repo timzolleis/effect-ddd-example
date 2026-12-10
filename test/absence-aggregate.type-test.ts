@@ -6,7 +6,7 @@ import {
 import { AbsenceId } from "../src/absence/domain/absence-id.ts"
 import { cannotArchiveWhileOngoingRule, onlyCreatorOrPermittedCanEditRule } from "../src/absence/domain/absence-rule.ts"
 import {
-  Absence, AbsenceActivatedEvent, AbsenceAlreadyActiveError, AbsenceAlreadyArchivedError, AbsenceArchivedEvent, AbsenceDraftedEvent,
+  Absence, AbsenceActivatedEvent, AbsenceAlreadyActiveError, AbsenceAlreadyArchivedError, AbsenceArchivedEvent, AbsenceDraftedEvent, AbsenceExpiredEvent,
   type AbsenceEvent, AbsenceReassignedEvent, AbsenceRescheduledEvent, AbsenceStillDraftError, AbsenceWithdrawnEvent, ActivateAbsenceCommand,
   ActiveAbsence, ArchiveAbsenceCommand, ArchivedAbsence, DiscardedAbsence, DraftAbsence, DraftAbsenceCommand, type EditableAbsence,
   ReassignAbsenceCommand, RescheduleAbsenceCommand, WithdrawAbsenceCommand,
@@ -148,7 +148,7 @@ Absence.evolve({
 
 expectTrue<Equal<AbsenceState, DraftAbsence | ActiveAbsence | ArchivedAbsence | DiscardedAbsence>>()
 expectTrue<Equal<keyof typeof Absence.events, AbsenceEvent["_tag"]>>()
-expectTrue<Equal<AbsenceEvent, AbsenceDraftedEvent | AbsenceRescheduledEvent | AbsenceReassignedEvent | AbsenceActivatedEvent | AbsenceArchivedEvent | AbsenceWithdrawnEvent>>()
+expectTrue<Equal<AbsenceEvent, AbsenceDraftedEvent | AbsenceRescheduledEvent | AbsenceReassignedEvent | AbsenceActivatedEvent | AbsenceArchivedEvent | AbsenceExpiredEvent | AbsenceWithdrawnEvent>>()
 
 const narrowedForArchive = Absence.narrow(ArchiveAbsenceCommand, anyAbsence)
 expectTrue<Equal<typeof narrowedForArchive, Result.Result<ActiveAbsence, AbsenceStillDraftError | AbsenceAlreadyArchivedError>>>()
