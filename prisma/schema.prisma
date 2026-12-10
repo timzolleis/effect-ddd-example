@@ -32,6 +32,7 @@ model Absence {
   updatedAt      DateTime // the last event's occurredOn; the write guard. No @updatedAt
   activatedAt    DateTime?
   archivedAt     DateTime?
+  revision       Int           @default(0) // the Shem actor's revision: the projection's write guard (spike)
 
   @@index([organizationId, assigneeId])
   @@index([organizationId, creatorId])

@@ -1,41 +1,46 @@
-import { Data, DateTime } from "effect"
-import type { UserId } from "../../shared/ids.ts"
-import type { AbsenceId } from "./absence-id.ts"
-import type { AbsenceAlreadyActiveError, AbsenceAlreadyArchivedError, AbsenceStillDraftError, EditableAbsence } from "./absence.ts"
-import type { Period } from "./period.ts"
+import { Schema } from "effect"
+import { UserId } from "../../shared/ids.ts"
+import { AbsenceId } from "./absence-id.ts"
+import type { AbsenceAlreadyActiveError, AbsenceAlreadyArchivedError, AbsenceStillDraftError } from "./absence.ts"
+
+// Schema-backed, as Aggregate.Refusal is: an error that crosses a wire or a store (a Shem actor's method) needs a Schema.
+// Literal fields, not imports of absence.ts or period.ts: those import this file, and a value import back would be a cycle.
+const EditableAbsenceTag = Schema.Literals(["DraftAbsence", "ActiveAbsence"])
 
 // raised by the find (and AbsenceViews.getAbsenceById)
-export class AbsenceNotFoundError extends Data.TaggedError("AbsenceNotFoundError")<{ readonly absenceId: AbsenceId }> {}
+export class AbsenceNotFoundError extends Schema.TaggedError<AbsenceNotFoundError>()("AbsenceNotFoundError", { absenceId: AbsenceId }) {}
 
 // raised by the rules and createPeriod
-export class NotAbsenceCreatorError extends Data.TaggedError("NotAbsenceCreatorError")<{
-  readonly absenceId: AbsenceId; readonly actorId: UserId
-}> {}
-export class NotAllowedToEditAbsenceError extends Data.TaggedError("NotAllowedToEditAbsenceError")<{
-  readonly absenceId: AbsenceId; readonly actorId: UserId; readonly absenceState: EditableAbsence["_tag"]
-}> {}
-export class NotAllowedToDeleteAbsenceError extends Data.TaggedError("NotAllowedToDeleteAbsenceError")<{
-  readonly absenceId: AbsenceId; readonly actorId: UserId; readonly absenceState: EditableAbsence["_tag"]
-}> {}
+export class NotAbsenceCreatorError extends Schema.TaggedError<NotAbsenceCreatorError>()("NotAbsenceCreatorError", {
+  absenceId: AbsenceId, actorId: UserId,
+}) {}
+export class NotAllowedToEditAbsenceError extends Schema.TaggedError<NotAllowedToEditAbsenceError>()("NotAllowedToEditAbsenceError", {
+  absenceId: AbsenceId, actorId: UserId, absenceState: EditableAbsenceTag,
+}) {}
+export class NotAllowedToDeleteAbsenceError extends Schema.TaggedError<NotAllowedToDeleteAbsenceError>()("NotAllowedToDeleteAbsenceError", {
+  absenceId: AbsenceId, actorId: UserId, absenceState: EditableAbsenceTag,
+}) {}
 
-export class AssigneeNotInOrganizationError extends Data.TaggedError("AssigneeNotInOrganizationError")<{
-  readonly assigneeId: UserId
-}> {}
-export class NotAllowedToAssignAbsenceError extends Data.TaggedError("NotAllowedToAssignAbsenceError")<{
-  readonly actorId: UserId; readonly assigneeId: UserId
-}> {}
-export class AbsenceEditWindowClosedError extends Data.TaggedError("AbsenceEditWindowClosedError")<{
-  readonly absenceId: AbsenceId; readonly createdAt: DateTime.Utc; readonly editableUntil: DateTime.Utc
-}> {}
-export class AbsenceOngoingError extends Data.TaggedError("AbsenceOngoingError")<{
-  readonly absenceId: AbsenceId; readonly period: Period
-}> {}
-export class InvalidPeriodError extends Data.TaggedError("InvalidPeriodError")<{
-  readonly from: DateTime.Utc; readonly to: DateTime.Utc
-}> {}
+export class AssigneeNotInOrganizationError extends Schema.TaggedError<AssigneeNotInOrganizationError>()("AssigneeNotInOrganizationError", {
+  assigneeId: UserId,
+}) {}
+export class NotAllowedToAssignAbsenceError extends Schema.TaggedError<NotAllowedToAssignAbsenceError>()("NotAllowedToAssignAbsenceError", {
+  actorId: UserId, assigneeId: UserId,
+}) {}
+export class AbsenceEditWindowClosedError extends Schema.TaggedError<AbsenceEditWindowClosedError>()("AbsenceEditWindowClosedError", {
+  absenceId: AbsenceId, createdAt: Schema.DateTimeUtc, editableUntil: Schema.DateTimeUtc,
+}) {}
+export class AbsenceOngoingError extends Schema.TaggedError<AbsenceOngoingError>()("AbsenceOngoingError", {
+  absenceId: AbsenceId, period: Schema.Struct({ from: Schema.DateTimeUtc, to: Schema.DateTimeUtc }),
+}) {}
+export class InvalidPeriodError extends Schema.TaggedError<InvalidPeriodError>()("InvalidPeriodError", {
+  from: Schema.DateTimeUtc, to: Schema.DateTimeUtc,
+}) {}
 
 // raised by the writes: another write came first (a taken id on insert, a changed row on update)
-export class AbsenceChangedConcurrentlyError extends Data.TaggedError("AbsenceChangedConcurrentlyError")<{ readonly absenceId: AbsenceId }> {}
+export class AbsenceChangedConcurrentlyError extends Schema.TaggedError<AbsenceChangedConcurrentlyError>()("AbsenceChangedConcurrentlyError", {
+  absenceId: AbsenceId,
+}) {}
 
 // Only for the exhaustive HTTP mapper; never in a signature.
 export type AbsenceError =
