@@ -39,13 +39,15 @@ declare const absenceWithdrawnEvent: AbsenceWithdrawnEvent
 
 const states = { DraftAbsence, ActiveAbsence, ArchivedAbsence, DiscardedAbsence }
 const refused = [AbsenceStillDraftError, AbsenceAlreadyActiveError, AbsenceAlreadyArchivedError] as const
+// for aggregates whose every .on accepts a DraftAbsence: a refusal for it would be dead
+const refusedAfterDraft = [AbsenceAlreadyActiveError, AbsenceAlreadyArchivedError] as const
 
 expectTrue<Equal<typeof ArchiveAbsenceCommand.event, typeof AbsenceArchivedEvent>>()
 expectTrue<Equal<typeof ArchiveAbsenceCommand.rejects, readonly [typeof NotAllowedToEditAbsenceError, typeof AbsenceOngoingError]>>()
 expectTrue<Equal<ArchiveAbsenceCommand["_tag"], "ArchiveAbsenceCommand">>()
 
 // Inference from from: decide sees the union of the states in from, evolve sees each state's fields; no annotations.
-const FromInference = Aggregate.make("Absence", { id: AbsenceId, states, commands: { DraftAbsenceCommand, WithdrawAbsenceCommand, ActivateAbsenceCommand }, refused })
+const FromInference = Aggregate.make("Absence", { id: AbsenceId, states, commands: { DraftAbsenceCommand, WithdrawAbsenceCommand, ActivateAbsenceCommand }, refused: refusedAfterDraft })
   .create(DraftAbsenceCommand, {
     decide: ({ command, now }) => {
       expectTrue<Equal<typeof command, DraftAbsenceCommand>>()
@@ -193,23 +195,39 @@ const withdrawRegistration = {
   evolve: { DraftAbsence: () => DiscardedAbsence.make(null!), ActiveAbsence: () => archivedAbsence },
 }
 const lifecycleCommands = { DraftAbsenceCommand, ActivateAbsenceCommand, WithdrawAbsenceCommand }
-const withRefused = <const Refused extends ReadonlyArray<typeof refused[number] | typeof AbsenceNotYetActiveError>>(refusals: Refused) =>
+class AbsenceActiveAgainError extends Aggregate.Refusal<AbsenceActiveAgainError>()("AbsenceActiveAgainError", [ActiveAbsence], { absenceId: AbsenceId }) {}
+class AbsenceNotActiveError extends Aggregate.Refusal<AbsenceNotActiveError>()("AbsenceNotActiveError", [DraftAbsence, ArchivedAbsence, DiscardedAbsence], { absenceId: AbsenceId }) {}
+type LifecycleRefusal = typeof refused[number] | typeof AbsenceActiveAgainError | typeof AbsenceNotActiveError
+const withRefused = <const Refused extends ReadonlyArray<LifecycleRefusal>>(refusals: Refused) =>
   Aggregate.make("Absence", { id: AbsenceId, states, commands: lifecycleCommands, refused: refusals })
     .create(DraftAbsenceCommand, { decide: () => draftDecision, evolve: () => draftAbsence })
     .on([DraftAbsence], ActivateAbsenceCommand, { decide: () => activateDecision, evolve: () => activeAbsence })
     .on([DraftAbsence, ActiveAbsence], WithdrawAbsenceCommand, withdrawRegistration)
 
-expectTrue<Equal<BuildProblemsOf<ReturnType<typeof withRefused<typeof refused>>>, never>>()
+type ProblemsWithRefused<Refused extends ReadonlyArray<LifecycleRefusal>> =
+  ReturnType<typeof withRefused<Refused>>["build"] extends (this: infer Problems) => unknown ? Problems : never
+expectTrue<Equal<keyof ProblemsWithRefused<typeof refusedAfterDraft>, never>>()
+// only ActivateAbsenceCommand leaves out ActiveAbsence
 expectTrue<Equal<
-  BuildProblemsOf<ReturnType<typeof withRefused<readonly [typeof AbsenceStillDraftError, typeof AbsenceAlreadyActiveError]>>>,
-  "states without a refusal in refused"
+  ProblemsWithRefused<readonly [typeof AbsenceAlreadyArchivedError]>,
+  { readonly "states without a refusal in refused": "ActiveAbsence" }
 >>()
 expectTrue<Equal<
-  BuildProblemsOf<ReturnType<typeof withRefused<readonly [...typeof refused, typeof AbsenceNotYetActiveError]>>>,
-  "states with two refusals in refused"
+  ProblemsWithRefused<readonly [...typeof refusedAfterDraft, typeof AbsenceActiveAgainError]>,
+  { readonly "states with two refusals in refused": "ActiveAbsence" }
+>>()
+// every .on accepts a DraftAbsence, so nothing can raise its refusal
+expectTrue<Equal<
+  ProblemsWithRefused<typeof refused>,
+  { readonly "refusals for states every command accepts": "DraftAbsence" }
+>>()
+// a refusal for several states is rejected for the one every .on accepts
+expectTrue<Equal<
+  ProblemsWithRefused<readonly [typeof AbsenceAlreadyActiveError, typeof AbsenceNotActiveError]>,
+  { readonly "refusals for states every command accepts": "DraftAbsence" }
 >>()
 
-const withRejectsDiffering = Aggregate.make("Absence", { id: AbsenceId, states, commands: lifecycleCommands, refused })
+const withRejectsDiffering = Aggregate.make("Absence", { id: AbsenceId, states, commands: lifecycleCommands, refused: refusedAfterDraft })
   .create(DraftAbsenceCommand, { decide: () => draftDecision, evolve: () => draftAbsence })
   .on([DraftAbsence], ActivateAbsenceCommand, { decide: () => absenceActivatedEvent, evolve: () => activeAbsence })
   .on([DraftAbsence, ActiveAbsence], WithdrawAbsenceCommand, {
@@ -223,7 +241,7 @@ expectTrue<Equal<keyof RejectsDifferences, "ActivateAbsenceCommand" | "WithdrawA
 expectTrue<Equal<RejectsDifferences["ActivateAbsenceCommand"]["rejects lists, decide never returns"], "NotAbsenceCreatorError">>()
 expectTrue<Equal<RejectsDifferences["WithdrawAbsenceCommand"]["decide returns, rejects lacks"], "AbsenceOngoingError">>()
 
-const withOverrideOfAcceptedState = Aggregate.make("Absence", { id: AbsenceId, states, commands: { DraftAbsenceCommand, ArchiveWithOverrideCommand }, refused })
+const withOverrideOfAcceptedState = Aggregate.make("Absence", { id: AbsenceId, states, commands: { DraftAbsenceCommand, ArchiveWithOverrideCommand }, refused: [AbsenceAlreadyArchivedError] })
   .create(DraftAbsenceCommand, { decide: () => draftDecision, evolve: () => draftAbsence })
   .on([DraftAbsence, ActiveAbsence], ArchiveWithOverrideCommand, {
     decide: () => absenceArchivedEvent,
@@ -242,5 +260,30 @@ expectTrue<Equal<BuildProblemsOf<typeof withUnregisteredCommand>, "commands with
 Aggregate.make("Absence", { id: AbsenceId, states, commands: { DraftAbsenceCommand }, refused })
   // @ts-expect-error ArchiveAbsenceCommand is not in commands
   .on([ActiveAbsence], ArchiveAbsenceCommand, { decide: () => archiveDecision, evolve: () => archivedAbsence })
+
+class Membership extends Schema.Opaque<Membership>()(Schema.TaggedStruct("Membership", { userId: UserId })) {}
+class MembershipJoinedEvent extends Schema.Opaque<MembershipJoinedEvent>()(Schema.TaggedStruct("MembershipJoinedEvent", { userId: UserId })) {}
+class MembershipRenewedEvent extends Schema.Opaque<MembershipRenewedEvent>()(Schema.TaggedStruct("MembershipRenewedEvent", { userId: UserId })) {}
+class JoinCommand extends Aggregate.Command<JoinCommand>()("JoinCommand", {
+  input: { userId: UserId }, event: MembershipJoinedEvent, rejects: [],
+}) {}
+class RenewCommand extends Aggregate.Command<RenewCommand>()("RenewCommand", {
+  input: {}, event: MembershipRenewedEvent, rejects: [],
+}) {}
+const SingleState = Aggregate.make("Membership", {
+  id: UserId, states: { Membership }, commands: { JoinCommand, RenewCommand }, refused: [],
+})
+  .create(JoinCommand, {
+    decide: ({ command }) => MembershipJoinedEvent.make({ userId: command.userId }),
+    evolve: ({ event }) => Membership.make({ userId: event.userId }),
+  })
+  .on([Membership], RenewCommand, {
+    decide: ({ membership }) => MembershipRenewedEvent.make({ userId: membership.userId }),
+    evolve: ({ membership }) => membership,
+  })
+  .build()
+declare const membership: Membership
+const narrowedForRenew = SingleState.narrow(RenewCommand, membership)
+expectTrue<Equal<typeof narrowedForRenew, Result.Result<Membership, never>>>()
 
 void UserId

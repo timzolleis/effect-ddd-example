@@ -126,7 +126,18 @@ type RefusalsRefusing<Refused, StateTag> = Refused extends readonly [infer Head,
 type StateTagsRefusedTwice<States, Refused> = {
   [StateTag in keyof States]: RefusalsRefusing<Refused, StateTag>["length"] extends 0 | 1 ? never : StateTag
 }[keyof States]
-type UnrefusedStateTags<States, Refused extends ReadonlyArray<AnyRefusal>> = Exclude<keyof States, Refused[number]["refuses"][number]>
+type StateTagsSomeCommandLeavesOut<States, Registrations extends AnyRegistrations> = {
+  [CommandTag in keyof Registrations]: [Registrations[CommandTag]["state"]] extends [never] ? never
+    : Exclude<keyof States, TagOf<Registrations[CommandTag]["state"]>>
+}[keyof Registrations]
+type UnrefusedStateTags<States, Refused extends ReadonlyArray<AnyRefusal>, Registrations extends AnyRegistrations> = Exclude<
+  StateTagsSomeCommandLeavesOut<States, Registrations>,
+  Refused[number]["refuses"][number]
+>
+type StateTagsRefusedButAlwaysAccepted<States, Commands, Refused extends ReadonlyArray<AnyRefusal>, Registrations extends AnyRegistrations> =
+  [Exclude<keyof Commands, keyof Registrations>] extends [never]
+    ? Extract<Exclude<keyof States, StateTagsSomeCommandLeavesOut<States, Registrations>>, Refused[number]["refuses"][number]>
+    : never
 
 type UnreachableStateTags<States, Registrations extends AnyRegistrations> = Exclude<
   keyof States,
@@ -143,8 +154,10 @@ type BuildProblems<States, Commands, Refused extends ReadonlyArray<AnyRefusal>, 
     : { readonly "states that no evolve returns": UnreachableStateTags<States, Registrations> })
   & ([CommandTagsDecidingSameEvent<Registrations>] extends [never] ? {}
     : { readonly "commands that decide the same event, so replay cannot tell their evolves apart": CommandTagsDecidingSameEvent<Registrations> })
-  & ([UnrefusedStateTags<States, Refused>] extends [never] ? {}
-    : { readonly "states without a refusal in refused": UnrefusedStateTags<States, Refused> })
+  & ([UnrefusedStateTags<States, Refused, Registrations>] extends [never] ? {}
+    : { readonly "states without a refusal in refused": UnrefusedStateTags<States, Refused, Registrations> })
+  & ([StateTagsRefusedButAlwaysAccepted<States, Commands, Refused, Registrations>] extends [never] ? {}
+    : { readonly "refusals for states every command accepts": StateTagsRefusedButAlwaysAccepted<States, Commands, Refused, Registrations> })
   & ([StateTagsRefusedTwice<States, Refused>] extends [never] ? {}
     : { readonly "states with two refusals in refused": StateTagsRefusedTwice<States, Refused> })
   & ([CommandTagsWhoseRejectsDiffer<Registrations>] extends [never] ? {}

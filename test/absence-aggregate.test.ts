@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Option, Result } from "effect"
+import { Option, Result, Schema } from "effect"
 import { AbsenceActor } from "../src/absence/domain/absence-actor.ts"
 import type {
   AssigneeNotInOrganizationError, InvalidPeriodError, NotAbsenceCreatorError, NotAllowedToAssignAbsenceError, NotAllowedToDeleteAbsenceError,
@@ -224,6 +224,31 @@ describe("Absence.narrow: the state a command accepts, or the refusal of the sta
       expect(Result.getFailure(WithOverride.narrow(ArchiveWithOverrideCommand, archivedAbsenceOfAlice)).pipe(Option.getOrThrow)).toBeInstanceOf(AbsenceAlreadyArchivedError)
       expect(Result.getFailure(WithOverride.narrow(ActivateAbsenceCommand, activeAbsenceOfAlice)).pipe(Option.getOrThrow)).toBeInstanceOf(AbsenceAlreadyActiveError)
     })
+  })
+})
+
+describe("An aggregate whose every command accepts every state", () => {
+  class Membership extends Schema.Opaque<Membership>()(Schema.TaggedStruct("Membership", { renewals: Schema.Number })) {}
+  class MembershipJoinedEvent extends Schema.Opaque<MembershipJoinedEvent>()(Schema.TaggedStruct("MembershipJoinedEvent", {})) {}
+  class MembershipRenewedEvent extends Schema.Opaque<MembershipRenewedEvent>()(Schema.TaggedStruct("MembershipRenewedEvent", {})) {}
+  class JoinCommand extends Aggregate.Command<JoinCommand>()("JoinCommand", { input: {}, event: MembershipJoinedEvent, rejects: [] }) {}
+  class RenewCommand extends Aggregate.Command<RenewCommand>()("RenewCommand", { input: {}, event: MembershipRenewedEvent, rejects: [] }) {}
+  const SingleState = Aggregate.make("Membership", {
+    id: Schema.String, states: { Membership }, commands: { JoinCommand, RenewCommand }, refused: [],
+  })
+    .create(JoinCommand, { decide: () => MembershipJoinedEvent.make({}), evolve: () => Membership.make({ renewals: 0 }) })
+    .on([Membership], RenewCommand, {
+      decide: () => MembershipRenewedEvent.make({}),
+      evolve: ({ membership }) => ({ renewals: membership.renewals + 1 }),
+    })
+    .build()
+
+  it("builds without refusals, narrows to the state found and runs the command", () => {
+    const joined = SingleState.evolve({ event: SingleState.decide({ command: JoinCommand.make({}), now: withinEditWindow }) })
+    const membership = Result.getOrThrow(SingleState.narrow(RenewCommand, joined))
+    expect(membership).toBe(joined)
+    const event = SingleState.decide({ membership, command: RenewCommand.make({}), now: withinEditWindow })
+    expect(SingleState.evolve({ membership, event })).toEqual({ _tag: "Membership", renewals: 1 })
   })
 })
 
