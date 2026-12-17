@@ -11,7 +11,7 @@ import {
   ActiveAbsence, ArchiveAbsenceCommand, ArchivedAbsence, DiscardedAbsence, DraftAbsence, DraftAbsenceCommand, type EditableAbsence,
   ReassignAbsenceCommand, RescheduleAbsenceCommand, WithdrawAbsenceCommand,
 } from "../src/absence/domain/absence.ts"
-import { Aggregate } from "../src/lib/aggregate.ts"
+import { Aggregate, type AggregateBuilder } from "../src/lib/aggregate.ts"
 import { checkRules } from "../src/lib/check-rules.ts"
 import { UserId } from "../src/shared/ids.ts"
 
@@ -198,8 +198,9 @@ const lifecycleCommands = { DraftAbsenceCommand, ActivateAbsenceCommand, Withdra
 class AbsenceActiveAgainError extends Aggregate.Refusal<AbsenceActiveAgainError>()("AbsenceActiveAgainError", [ActiveAbsence], { absenceId: AbsenceId }) {}
 class AbsenceNotActiveError extends Aggregate.Refusal<AbsenceNotActiveError>()("AbsenceNotActiveError", [DraftAbsence, ArchivedAbsence, DiscardedAbsence], { absenceId: AbsenceId }) {}
 type LifecycleRefusal = typeof refused[number] | typeof AbsenceActiveAgainError | typeof AbsenceNotActiveError
-const withRefused = <const Refused extends ReadonlyArray<LifecycleRefusal>>(refusals: Refused) =>
-  Aggregate.make("Absence", { id: AbsenceId, states, commands: lifecycleCommands, refused: refusals })
+// takes the builder, not the list: make accepts refused only written out, so no generic helper can pass it on
+const withRefused = <Refused extends ReadonlyArray<LifecycleRefusal>>(builder: AggregateBuilder<"Absence", typeof states, typeof lifecycleCommands, Refused, {}>) =>
+  builder
     .create(DraftAbsenceCommand, { decide: () => draftDecision, evolve: () => draftAbsence })
     .on([DraftAbsence], ActivateAbsenceCommand, { decide: () => activateDecision, evolve: () => activeAbsence })
     .on([DraftAbsence, ActiveAbsence], WithdrawAbsenceCommand, withdrawRegistration)
@@ -287,3 +288,103 @@ const narrowedForRenew = SingleState.narrow(RenewCommand, membership)
 expectTrue<Equal<typeof narrowedForRenew, Result.Result<Membership, never>>>()
 
 void UserId
+
+// from, refuses and refused are read from their types to decide which states have a refusal, so each takes only a list
+// whose type names exactly what it holds. Otherwise the build typechecks and narrow throws "no refusal for".
+declare const flag: boolean
+class AbsenceTouchedEvent extends Schema.Opaque<AbsenceTouchedEvent>()(Schema.TaggedStruct("AbsenceTouchedEvent", {})) {}
+class TouchAbsenceCommand extends Aggregate.Command<TouchAbsenceCommand>()("TouchAbsenceCommand", {
+  input: {}, event: AbsenceTouchedEvent, rejects: [],
+}) {}
+const touch = { decide: () => AbsenceTouchedEvent.make({}), evolve: () => draftAbsence }
+const touchable = Aggregate.make("Absence", { id: AbsenceId, states, commands: { TouchAbsenceCommand }, refused: [] })
+
+touchable.on([DraftAbsence], TouchAbsenceCommand, touch)
+touchable.on([DraftAbsence, ActiveAbsence], TouchAbsenceCommand, touch)
+const draftStates = [DraftAbsence] as const
+touchable.on(draftStates, TouchAbsenceCommand, touch)
+const editableStates = [DraftAbsence, ActiveAbsence] as const
+touchable.on(editableStates, TouchAbsenceCommand, touch)
+
+// @ts-expect-error from: conditional element
+touchable.on([flag ? DraftAbsence : ActiveAbsence], TouchAbsenceCommand, touch)
+// @ts-expect-error from: conditional element beside a literal one
+touchable.on([ArchivedAbsence, flag ? DraftAbsence : ActiveAbsence], TouchAbsenceCommand, touch)
+// @ts-expect-error from: conditional list
+touchable.on(flag ? [DraftAbsence] : [ActiveAbsence], TouchAbsenceCommand, touch)
+// @ts-expect-error from: conditional list of as const variables
+touchable.on(flag ? draftStates : editableStates, TouchAbsenceCommand, touch)
+// @ts-expect-error from: false positive, both lists hold the same states but their types differ; write the list once
+touchable.on(flag ? [DraftAbsence, ActiveAbsence] : [ActiveAbsence, DraftAbsence], TouchAbsenceCommand, touch)
+declare const moreStates: ReadonlyArray<typeof ActiveAbsence>
+// @ts-expect-error from: spread
+touchable.on([DraftAbsence, ...moreStates], TouchAbsenceCommand, touch)
+declare const openStates: readonly [typeof DraftAbsence, ...(typeof DraftAbsence)[]]
+// @ts-expect-error from: [S, ...S[]] annotation
+touchable.on(openStates, TouchAbsenceCommand, touch)
+declare const unionStates: readonly [typeof DraftAbsence | typeof ActiveAbsence]
+// @ts-expect-error from: readonly [A | B] annotation
+touchable.on(unionStates, TouchAbsenceCommand, touch)
+declare const optionalStates: readonly [typeof DraftAbsence, typeof ActiveAbsence?]
+// @ts-expect-error from: optional element, which From itself does not take
+touchable.on(optionalStates, TouchAbsenceCommand, touch)
+
+class OneStateError extends Aggregate.Refusal<OneStateError>()("OneStateError", [DraftAbsence], {}) {}
+class TwoStatesError extends Aggregate.Refusal<TwoStatesError>()("TwoStatesError", [ArchivedAbsence, DiscardedAbsence], { absenceId: AbsenceId }) {}
+class OneStateVariableError extends Aggregate.Refusal<OneStateVariableError>()("OneStateVariableError", draftStates, {}) {}
+class TwoStatesVariableError extends Aggregate.Refusal<TwoStatesVariableError>()("TwoStatesVariableError", editableStates, {}) {}
+void [OneStateError, TwoStatesError, OneStateVariableError, TwoStatesVariableError]
+
+// @ts-expect-error refuses: conditional element
+Aggregate.Refusal<never>()("RefusalError", [flag ? DraftAbsence : ActiveAbsence], {})
+// @ts-expect-error refuses: conditional element beside a literal one
+Aggregate.Refusal<never>()("RefusalError", [ArchivedAbsence, flag ? DraftAbsence : ActiveAbsence], {})
+// @ts-expect-error refuses: conditional list
+Aggregate.Refusal<never>()("RefusalError", flag ? [DraftAbsence] : [ActiveAbsence], {})
+// @ts-expect-error refuses: conditional list of as const variables
+Aggregate.Refusal<never>()("RefusalError", flag ? draftStates : editableStates, {})
+// @ts-expect-error refuses: spread
+Aggregate.Refusal<never>()("RefusalError", [DraftAbsence, ...moreStates], {})
+// @ts-expect-error refuses: [S, ...S[]] annotation
+Aggregate.Refusal<never>()("RefusalError", openStates, {})
+// @ts-expect-error refuses: readonly [A | B] annotation
+Aggregate.Refusal<never>()("RefusalError", unionStates, {})
+// @ts-expect-error refuses: optional element
+Aggregate.Refusal<never>()("RefusalError", optionalStates, {})
+declare const someState: { readonly Type: { readonly _tag: string } }
+// @ts-expect-error refuses: an entry whose tag is widened to string would count as refusing every state
+Aggregate.Refusal<never>()("RefusalError", [someState], {})
+
+Aggregate.make("Absence", { id: AbsenceId, states, commands: {}, refused: [] })
+Aggregate.make("Absence", { id: AbsenceId, states, commands: {}, refused: [AbsenceStillDraftError] })
+Aggregate.make("Absence", { id: AbsenceId, states, commands: {}, refused: [AbsenceStillDraftError, AbsenceAlreadyArchivedError] })
+Aggregate.make("Absence", { id: AbsenceId, states, commands: {}, refused })
+
+// @ts-expect-error refused: conditional list
+Aggregate.make("Absence", { id: AbsenceId, states, commands: {}, refused: flag ? [AbsenceStillDraftError] as const : [AbsenceAlreadyArchivedError] as const })
+// @ts-expect-error refused: conditional list without as const
+Aggregate.make("Absence", { id: AbsenceId, states, commands: {}, refused: flag ? [AbsenceStillDraftError] : [AbsenceAlreadyArchivedError] })
+// @ts-expect-error refused: conditional element
+Aggregate.make("Absence", { id: AbsenceId, states, commands: {}, refused: [flag ? AbsenceStillDraftError : AbsenceAlreadyArchivedError] })
+declare const moreRefusals: ReadonlyArray<typeof AbsenceAlreadyArchivedError>
+// @ts-expect-error refused: spread
+Aggregate.make("Absence", { id: AbsenceId, states, commands: {}, refused: [AbsenceStillDraftError, ...moreRefusals] })
+declare const openRefusals: readonly [typeof AbsenceStillDraftError, ...(typeof AbsenceStillDraftError)[]]
+// @ts-expect-error refused: [S, ...S[]] annotation
+Aggregate.make("Absence", { id: AbsenceId, states, commands: {}, refused: openRefusals })
+declare const unionRefusals: readonly [typeof AbsenceStillDraftError | typeof AbsenceAlreadyArchivedError]
+// @ts-expect-error refused: readonly [A | B] annotation
+Aggregate.make("Absence", { id: AbsenceId, states, commands: {}, refused: unionRefusals })
+declare const optionalRefusals: readonly [typeof AbsenceStillDraftError, typeof AbsenceAlreadyArchivedError?]
+// @ts-expect-error refused: optional element
+Aggregate.make("Absence", { id: AbsenceId, states, commands: {}, refused: optionalRefusals })
+// @ts-expect-error refused: an array that can be empty
+Aggregate.make("Absence", { id: AbsenceId, states, commands: {}, refused: moreRefusals })
+// two refusals with one tag, one for a subset of the other's states, stay two types
+class ArchivedOrDiscardedError extends Aggregate.Refusal<ArchivedOrDiscardedError>()("AbsenceOverError", [ArchivedAbsence, DiscardedAbsence], {}) {}
+class ArchivedOnlyError extends Aggregate.Refusal<ArchivedOnlyError>()("AbsenceOverError", [ArchivedAbsence], {}) {}
+// @ts-expect-error refused: conditional element of two same-tagged refusals
+Aggregate.make("Absence", { id: AbsenceId, states, commands: {}, refused: [flag ? ArchivedOrDiscardedError : ArchivedOnlyError] })
+// @ts-expect-error refused: a same-tagged refusal of fewer states does not pass for the wider one
+const widenedRefusal: typeof ArchivedOrDiscardedError = ArchivedOnlyError
+void widenedRefusal

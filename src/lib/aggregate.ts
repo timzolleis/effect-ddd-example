@@ -17,6 +17,8 @@ type InstanceOf<Class> = Class extends abstract new(...args: never) => infer Ins
 type TagOfSchema<StateSchema> = StateSchema extends { readonly Type: { readonly _tag: infer Tag } } ? Tag : never
 type NonEmptyStateSchemas = readonly [{ readonly Type: Tagged }, ...ReadonlyArray<{ readonly Type: Tagged }>]
 
+// invariant in Tag: as a plain ReadonlyArray, a refusal of one state would pass for a same-tagged refusal of two
+type RefusedStateTags<Tag> = ReadonlyArray<Tag> & { readonly "~invariant"?: (tag: Tag) => Tag }
 type AnyRefusal = ErrorClass & { readonly refuses: ReadonlyArray<string>; readonly refusalFields: ReadonlyArray<string> }
 type NotRefusal<Class> = Class extends AnyRefusal ? never : Class
 type RefusalOf<Class> = Class extends AnyRefusal ? Class : never
@@ -41,6 +43,20 @@ type From<States extends AnySchemasByTag> = readonly [States[keyof States], ...R
 type StateOfFrom<FromStates> = FromStates extends ReadonlyArray<infer Entry> ? Entry extends { readonly Type: infer State } ? State : never
   : never
 type StateWithTag<State, Tag> = Extract<State, { readonly _tag: Tag }>
+
+type IsUnion<Type, Whole = Type> = Type extends unknown ? [Whole] extends [Type] ? false : true : never
+type TagOfEntry<Entry> = Entry extends { readonly Type: { readonly _tag: infer Tag } } ? Tag : never
+type CanBeSeveralStates<Entry> = true extends IsUnion<Entry> | IsUnion<TagOfEntry<Entry>> ? true : string extends TagOfEntry<Entry> ? true : false
+type TagsOfAmbiguousEntries<List extends ReadonlyArray<unknown>> = {
+  [Index in keyof List]: CanBeSeveralStates<List[Index]> extends true ? TagOfEntry<List[Index]> : never
+}[number]
+type LiteralListProblem<Problem extends string, Tags> = { readonly [Key in Problem]: Tags }
+type OnlyLiteralList<List extends ReadonlyArray<unknown>, Argument extends string, Entries extends string> =
+  true extends IsUnion<List> ? LiteralListProblem<`${Argument} is one of several lists`, TagOfEntry<List[number]>>
+  : true extends IsUnion<List["length"]> | (number extends List["length"] ? true : false)
+    ? LiteralListProblem<`${Argument} can hold fewer ${Entries} than its type names`, TagOfEntry<List[number]>>
+  : [TagsOfAmbiguousEntries<List>] extends [never] ? unknown
+  : LiteralListProblem<`${Argument} entries that can be more than one of the ${Entries}`, TagsOfAmbiguousEntries<List>>
 
 type ChangedFields<State> = StateFields<State> & { readonly _tag?: never }
 type EvolveHandler<Name extends string, States extends AnySchemasByTag, State, Event> = (
@@ -227,7 +243,7 @@ export type AggregateBuilder<
     Decide extends (input: StateArgument<Name, StateOfFrom<FromStates>> & { readonly command: Contract["Type"] } & Now) => DecisionOf<Contract>,
     Evolve extends EvolveOf<Name, States, StateOfFrom<FromStates>, Contract["event"]["Type"]>,
   >(
-    from: FromStates,
+    from: FromStates & NoInfer<OnlyLiteralList<FromStates, "from", "states">>,
     command: Contract,
     handlers: {
       readonly decide: Decide
@@ -332,7 +348,12 @@ export const Aggregate = {
     const Refused extends ReadonlyArray<AnyRefusal>,
   >(
     name: Name,
-    definition: { readonly id: Schema.Top; readonly states: States; readonly commands: Commands; readonly refused: Refused },
+    definition: {
+      readonly id: Schema.Top
+      readonly states: States
+      readonly commands: Commands
+      readonly refused: Refused & NoInfer<OnlyLiteralList<Refused, "refused", "refusals">>
+    },
   ): AggregateBuilder<Name, States, Commands, Refused, {}> =>
     builderOf(name, definition, []) as AggregateBuilder<Name, States, Commands, Refused, {}>,
 
@@ -348,14 +369,14 @@ export const Aggregate = {
   Refusal: <Self>() =>
   <const Tag extends string, const Refuses extends NonEmptyStateSchemas, const Fields extends Schema.Struct.Fields>(
     tag: Tag,
-    refuses: Refuses,
+    refuses: Refuses & NoInfer<OnlyLiteralList<Refuses, "refuses", "states">>,
     fields: Fields & NoInfer<OnlyFieldsOfEveryState<Fields, Refuses>>,
   ): Schema.Class<Self, Schema.TaggedStruct<Tag, Fields>, Cause.YieldableError> & {
-    readonly refuses: ReadonlyArray<TagOfSchema<Refuses[number]>>
+    readonly refuses: RefusedStateTags<TagOfSchema<Refuses[number]>>
     readonly refusalFields: ReadonlyArray<keyof Fields & string>
   } =>
     Object.assign(Schema.TaggedError<Self>()(tag, fields as Fields), {
-      refuses: refuses.map(tagOfSchema) as ReadonlyArray<string> as ReadonlyArray<TagOfSchema<Refuses[number]>>,
+      refuses: refuses.map(tagOfSchema) as ReadonlyArray<string> as RefusedStateTags<TagOfSchema<Refuses[number]>>,
       refusalFields: Object.keys(fields) as ReadonlyArray<keyof Fields & string>,
     }) as never,
 }
