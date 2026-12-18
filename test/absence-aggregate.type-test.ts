@@ -388,3 +388,100 @@ Aggregate.make("Absence", { id: AbsenceId, states, commands: {}, refused: [flag 
 // @ts-expect-error refused: a same-tagged refusal of fewer states does not pass for the wider one
 const widenedRefusal: typeof ArchivedOrDiscardedError = ArchivedOnlyError
 void widenedRefusal
+
+// rejects is read from its type to pick a command's refusal over the state's, so it takes only a list whose type names
+// exactly what it holds. Otherwise narrow fails with a refusal its type does not name.
+class AbsenceNotYetArchivableError extends Aggregate.Refusal<AbsenceNotYetArchivableError>()("AbsenceNotYetArchivableError", [DraftAbsence], {}) {}
+const touchContract = { input: {}, event: AbsenceTouchedEvent }
+const archivableRejects = [AbsenceNotYetArchivableError, AbsenceOngoingError] as const
+Aggregate.Command<never>()("TouchCommand", { ...touchContract, rejects: [] })
+Aggregate.Command<never>()("TouchCommand", { ...touchContract, rejects: [AbsenceNotYetArchivableError, AbsenceOngoingError] })
+Aggregate.Command<never>()("TouchCommand", { ...touchContract, rejects: archivableRejects })
+
+// @ts-expect-error rejects: conditional list
+Aggregate.Command<never>()("TouchCommand", { ...touchContract, rejects: flag ? [AbsenceNotYetArchivableError] : [] })
+// @ts-expect-error rejects: conditional list of as const variables
+Aggregate.Command<never>()("TouchCommand", { ...touchContract, rejects: flag ? archivableRejects : [AbsenceOngoingError] as const })
+// @ts-expect-error rejects: conditional element
+Aggregate.Command<never>()("TouchCommand", { ...touchContract, rejects: [flag ? AbsenceNotYetArchivableError : AbsenceStillDraftError] })
+// @ts-expect-error rejects: conditional element of rule errors
+Aggregate.Command<never>()("TouchCommand", { ...touchContract, rejects: [flag ? AbsenceOngoingError : InvalidPeriodError] })
+declare const moreRejects: ReadonlyArray<typeof AbsenceNotYetArchivableError>
+// @ts-expect-error rejects: spread
+Aggregate.Command<never>()("TouchCommand", { ...touchContract, rejects: [AbsenceOngoingError, ...moreRejects] })
+// @ts-expect-error rejects: an array that can be empty
+Aggregate.Command<never>()("TouchCommand", { ...touchContract, rejects: moreRejects })
+declare const unionRejects: readonly [typeof AbsenceNotYetArchivableError | typeof AbsenceStillDraftError]
+// @ts-expect-error rejects: readonly [A | B] annotation
+Aggregate.Command<never>()("TouchCommand", { ...touchContract, rejects: unionRejects })
+declare const optionalRejects: readonly [typeof AbsenceOngoingError, typeof AbsenceNotYetArchivableError?]
+// @ts-expect-error rejects: optional element
+Aggregate.Command<never>()("TouchCommand", { ...touchContract, rejects: optionalRejects })
+declare const someError: abstract new() => { readonly _tag: string }
+// @ts-expect-error rejects: an error whose tag is widened to string
+Aggregate.Command<never>()("TouchCommand", { ...touchContract, rejects: [someError] })
+
+// The event is registered by its tag, so a command decides exactly one event schema.
+class AbsenceNudgedEvent extends Schema.Opaque<AbsenceNudgedEvent>()(Schema.TaggedStruct("AbsenceNudgedEvent", {})) {}
+const PlainStructEvent = Schema.Struct({ _tag: Schema.Literal("PlainStructEvent") })
+Aggregate.Command<never>()("TouchCommand", { input: {}, event: PlainStructEvent, rejects: [] })
+// @ts-expect-error event: one of two schemas, while only one is registered
+Aggregate.Command<never>()("TouchCommand", { input: {}, event: flag ? AbsenceTouchedEvent : AbsenceNudgedEvent, rejects: [] })
+declare const eventWithoutFields: Schema.Top & { readonly Type: { readonly _tag: "EventWithoutFields" } }
+// @ts-expect-error event: a schema without a _tag field, whose tag the runtime cannot read
+Aggregate.Command<never>()("TouchCommand", { input: {}, event: eventWithoutFields, rejects: [] })
+
+// The handlers receive the state under the aggregate's name, so the name is one literal.
+const absenceName = "Absence" as const
+Aggregate.make(absenceName, { id: AbsenceId, states, commands: {}, refused: [] })
+// @ts-expect-error name: one of two names, while the handlers get the state under one
+Aggregate.make(flag ? "Absence" : "Leave", { id: AbsenceId, states, commands: {}, refused: [] })
+// @ts-expect-error name: a string, so every property of the handlers' input reads as the state
+Aggregate.make("Absence" as string, { id: AbsenceId, states, commands: {}, refused: [] })
+// @ts-expect-error name: a template, so every name it matches reads as the state
+Aggregate.make("Absence" as `Abs${string}`, { id: AbsenceId, states, commands: {}, refused: [] })
+
+// narrow builds the refusal from the state's fields, and its constructor checks each against the refusal's schema.
+class CountedState extends Schema.Opaque<CountedState>()(Schema.TaggedStruct("CountedState", { count: Schema.String })) {}
+class CountedRefusal extends Aggregate.Refusal<CountedRefusal>()("CountedRefusal", [CountedState], { count: Schema.String }) {}
+void CountedRefusal
+// @ts-expect-error a CountedState holds count as a string
+Aggregate.Refusal<never>()("CountedRefusal", [CountedState], { count: Schema.Number })
+// @ts-expect-error an ActiveAbsence holds activatedAt as a DateTime.Utc
+Aggregate.Refusal<never>()("RefusalError", [ActiveAbsence], { activatedAt: Schema.String })
+
+// decide and evolve run the registration of the one command or event they are given.
+declare const archiveOrWithdraw: ArchiveAbsenceCommand | WithdrawAbsenceCommand
+Absence.decide({
+  absence: draftAbsence,
+  // @ts-expect-error command: one of two commands, while a DraftAbsence cannot be archived
+  command: archiveOrWithdraw,
+  now,
+})
+declare const archivedOrWithdrawn: AbsenceArchivedEvent | AbsenceWithdrawnEvent
+Absence.evolve({
+  absence: draftAbsence,
+  // @ts-expect-error event: one of two events, while a DraftAbsence has no evolve for AbsenceArchivedEvent
+  event: archivedOrWithdrawn,
+})
+
+// A command or event of .create takes no state, and one of .on takes its state.
+const draftInputWithState = { command: draftAbsenceCommand, now, absence: draftAbsence }
+// @ts-expect-error decide: a .create command with a state
+Absence.decide(draftInputWithState)
+const draftedInputWithState = { event: absenceDraftedEvent, absence: draftAbsence }
+// @ts-expect-error evolve: a .create event with a state
+Absence.evolve(draftedInputWithState)
+// @ts-expect-error evolve: an .on event without its state
+Absence.evolve({ event: absenceArchivedEvent })
+
+// decide's errors are matched to rejects by _tag, so an error without one is a difference, not dropped.
+const withUntaggedError = Aggregate.make("Absence", { id: AbsenceId, states, commands: { DraftAbsenceCommand }, refused: [] })
+  .create(DraftAbsenceCommand, {
+    decide: () => Result.fail("invalid") as Result.Result<AbsenceDraftedEvent, AssigneeNotInOrganizationError | NotAllowedToAssignAbsenceError | InvalidPeriodError | string>,
+    evolve: () => draftAbsence,
+  })
+type UntaggedDifferences = (typeof withUntaggedError)["build"] extends (this: infer Problems) => unknown
+  ? Problems extends { readonly "commands whose decide errors differ from their rejects": infer Differences } ? Differences : never
+  : never
+expectTrue<Equal<UntaggedDifferences["DraftAbsenceCommand"]["decide returns, rejects lacks"], "an error without a _tag">>()
