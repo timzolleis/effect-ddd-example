@@ -266,3 +266,34 @@ describe("Aggregate schemas", () => {
     expect(Absence.events.AbsenceArchivedEvent).toBe(AbsenceArchivedEvent)
   })
 })
+
+describe("Tags the runtime reads", () => {
+  class Initial extends Schema.Opaque<Initial>()(Schema.TaggedStruct("initial", { visits: Schema.Number })) {}
+  const OpenedEvent = Schema.Struct({ _tag: Schema.Literal("OpenedEvent") })
+  class VisitedEvent extends Schema.Opaque<VisitedEvent>()(Schema.TaggedStruct("VisitedEvent", {})) {}
+  class OpenCommand extends Aggregate.Command<OpenCommand>()("OpenCommand", { input: {}, event: OpenedEvent, rejects: [] }) {}
+  class VisitCommand extends Aggregate.Command<VisitCommand>()("VisitCommand", { input: {}, event: VisitedEvent, rejects: [] }) {}
+  const Door = Aggregate.make("Door", { id: Schema.String, states: { initial: Initial }, commands: { OpenCommand, VisitCommand }, refused: [] })
+    .create(OpenCommand, { decide: () => OpenedEvent.make({ _tag: "OpenedEvent" }), evolve: () => Initial.make({ visits: 0 }) })
+    .on([Initial], VisitCommand, {
+      decide: () => VisitedEvent.make({}),
+      // where exactOptionalPropertyTypes is off, changed fields may carry _tag: undefined
+      evolve: ({ door }) => ({ visits: door.visits + 1, _tag: undefined }) as { visits: number },
+    })
+    .build()
+
+  it("tells a state tagged initial from no state", () => {
+    const opened = Door.evolve({ event: Door.decide({ command: OpenCommand.make({}), now: withinEditWindow }) })
+    const door = Result.getOrThrow(Door.narrow(VisitCommand, opened))
+    expect(Door.decide({ door, command: VisitCommand.make({}), now: withinEditWindow })).toEqual(VisitedEvent.make({}))
+    expect(() => Door.decide({ command: VisitCommand.make({}) as never, now: withinEditWindow })).toThrow("Door: initial does not accept VisitCommand")
+  })
+
+  it("registers an event whose _tag is a plain Literal", () => {
+    expect(Door.events.OpenedEvent).toBe(OpenedEvent)
+  })
+
+  it("gives changed fields with an undefined _tag the state's tag", () => {
+    expect(Door.evolve({ door: Initial.make({ visits: 0 }), event: VisitedEvent.make({}) })).toEqual({ _tag: "initial", visits: 1 })
+  })
+})
